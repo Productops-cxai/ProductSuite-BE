@@ -26,6 +26,7 @@ from app.core.request_context import get_frontend_url
 from app.infrastructure.database.models import (
     PayflowAccountModel,
     PayflowClientModel,
+    PayflowCommunicationModel,
     PayflowEmailUnsubscribeEventModel,
     UserModel,
 )
@@ -194,10 +195,28 @@ class PayflowEmailPreferenceService:
             .first()
         )
 
+    def _latest_send_from(
+        self, account_id: int
+    ) -> tuple[str | None, int | None, int | None]:
+        """Best-effort From from the newest email communication for this account."""
+        row = (
+            self.db.query(PayflowCommunicationModel)
+            .filter(
+                PayflowCommunicationModel.account_id == account_id,
+                PayflowCommunicationModel.channel == "Email",
+            )
+            .order_by(PayflowCommunicationModel.id.desc())
+            .first()
+        )
+        if row is None:
+            return None, None, None
+        return row.from_email, row.sender_identity_id, row.id
+
     def _serialize_event(self, event: PayflowEmailUnsubscribeEventModel | None) -> dict[str, Any] | None:
         if event is None:
             return None
         codes = [str(c) for c in (event.reasons or []) if c]
+        from_email = getattr(event, "from_email", None)
         return {
             "id": event.id,
             "reasons": codes,
@@ -206,6 +225,10 @@ class PayflowEmailPreferenceService:
             "source": event.source,
             "review_required": bool(getattr(event, "review_required", False)),
             "unsubscribed_at": event.created_at.isoformat() if event.created_at else None,
+            "from_email": from_email,
+            "sender_email": from_email,
+            "sender_identity_id": getattr(event, "sender_identity_id", None),
+            "communication_id": getattr(event, "communication_id", None),
         }
 
     @staticmethod
@@ -256,11 +279,19 @@ class PayflowEmailPreferenceService:
         reasons: list[str] | None,
         comment: str | None,
         source: str,
+        from_email: str | None = None,
+        sender_identity_id: int | None = None,
+        communication_id: int | None = None,
     ) -> PayflowEmailUnsubscribeEventModel:
         text = (comment or "").strip() or None
         if text and len(text) > 2000:
             raise ValidationAppError("Comment must be at most 2000 characters")
         reason_list = list(reasons or [])
+        resolved_from = (from_email or "").strip() or None
+        resolved_identity = sender_identity_id
+        resolved_comm = communication_id
+        if resolved_from is None and resolved_identity is None and resolved_comm is None:
+            resolved_from, resolved_identity, resolved_comm = self._latest_send_from(account.id)
         event = PayflowEmailUnsubscribeEventModel(
             account_id=account.id,
             client_id=account.client_id,
@@ -271,6 +302,9 @@ class PayflowEmailPreferenceService:
             account_reference=account.account_reference or str(account.id),
             customer_name=(account.customer_name or "").strip() or None,
             email_masked=_mask_email(account.email),
+            from_email=resolved_from,
+            sender_identity_id=resolved_identity,
+            communication_id=resolved_comm,
         )
         self.db.add(event)
         self.db.flush()
@@ -492,6 +526,13 @@ class PayflowEmailPreferenceService:
         items: list[dict[str, Any]] = []
         for event, account, client in rows:
             codes = [str(c) for c in (event.reasons or []) if c]
+            from_email = getattr(event, "from_email", None)
+            sender_identity_id = getattr(event, "sender_identity_id", None)
+            communication_id = getattr(event, "communication_id", None)
+            if not from_email:
+                from_email, sender_identity_id, communication_id = self._latest_send_from(
+                    account.id
+                )
             items.append(
                 {
                     "event_id": event.id,
@@ -508,6 +549,10 @@ class PayflowEmailPreferenceService:
                     "source": event.source,
                     "review_required": bool(getattr(event, "review_required", False)),
                     "unsubscribed_at": event.created_at.isoformat() if event.created_at else None,
+                    "from_email": from_email,
+                    "sender_email": from_email,
+                    "sender_identity_id": sender_identity_id,
+                    "communication_id": communication_id,
                 }
             )
         return {

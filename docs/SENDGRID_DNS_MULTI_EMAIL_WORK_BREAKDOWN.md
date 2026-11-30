@@ -3,8 +3,10 @@
 **Decision:** Use **SendGrid + DNS domain authentication** (not mailbox OAuth).
 
 **Implementation status (repo):**
-- **Backend:** implemented (providers, identities, DNS auth helpers, resolver, client-key send/webhook, From failover, payment clears override, tests).
-- **Frontend:** not implemented yet (still single `emailFrom` branding UI).
+- **Backend (send path):** implemented — providers, identities, DNS auth helpers, resolver, client-key send/webhook, From failover, payment clears override, tests.
+- **Backend (read / staff APIs):** implemented — communications return send-time `from_email` / `from_failover`; unsubscribe list returns From; `GET …/sender-override`; email-subject `sender` filter.
+- **Frontend (ProductSuite-FE):** sender config + attribution helpers largely wired; wire any remaining screens to the read fields/endpoints above.
+- **Lovable prototype (`account-payflow-ai`):** UI complete against mocks — not live-API wired.
 - Client secrets encrypt with **`ENV_MASTER_KEY`** (no separate `SENDGRID_CLIENT_TOKEN_KEY`).
 
 **Tenancy (locked):**
@@ -104,6 +106,14 @@ Clarify these so BE/FE don’t guess wrong:
 
 **Why:** Point 3 is **per account**, not global client switch. Other accounts must keep Primary.
 
+**Read API (done):**
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/payflow/accounts/{account_id}/sender-override` | Active failover override for the case (previous/current From, reason, status). Empty/`active: false` when none. |
+
+Serialized by `PayflowSenderIdentityService.serialize_active_override`. Case UI should call this (do not invent From from client primary).
+
 ---
 
 ## BE-3. Persist From on every send
@@ -115,7 +125,15 @@ Clarify these so BE/FE don’t guess wrong:
 - Keep `[from=…]` in `email_logs` but stop relying on it as source of truth.
 - Comm detail / resend / analytics must use stored From.
 
-**Files:** models, `communication_service.py`, any export paths.
+**Read contract (done):**
+- List/detail serialize returns:
+  - `from_email` / `from_name` / `sender_identity_id` — **send-time** values on the row
+  - `from_failover` — `true` when timeline/restriction shows failover or account override
+  - `email_from` — **client profile** mirror (may change after send; display should prefer `from_email`)
+- Comm export JSON uses stored `from_email` (falls back to profile only if missing).
+- Resolver sources used at send: `account_override` / `failover_identity` → timeline event `Sent via failover`.
+
+**Files:** models, `communication_service.py`, `communication_export_service.py`.
 
 ---
 
@@ -183,8 +201,9 @@ Requires email-provider configured before adding From emails (or allow draft ema
 | POST | `/payflow/clients/{id}/sender-identities/{sid}/verify` | re-check SendGrid/DNS status |
 | POST | `/payflow/clients/{id}/sender-identities/{sid}/delete` | soft/hard delete rules |
 | GET | `/payflow/clients/{id}/sender-domains` | domain-level DNS records + status |
+| GET | `/payflow/accounts/{account_id}/sender-override` | active account From failover override (read-only) |
 
-Permissions: `edit_client` for that client. Auditable.
+Permissions: `edit_client` for that client (identity mutations). Override GET uses account visibility (`view_customer_accounts` / `view_collection_cases`). Auditable.
 
 **Files:** new routes module or under clients; `schemas.py`; wire `main.py`.
 
@@ -260,7 +279,8 @@ On SendGrid `spamreport` / `unsubscribe` / `group_unsubscribe` (and optionally p
 
 - Ensure spam/unsub webhook ties to communication → client → provider key → From identity.
 - Verify signature with **that client’s** `webhook_verification_key_enc` (not only env key).
-- Store which From was complained about.
+- Store which From was complained about (communication event `payload.from_email` / `sender_identity_id`).
+- When provider forces **global** unsub (paid account, or no alternate From): also write `payflow_email_unsubscribe_events` with that From so staff list shows it (`source=provider`).
 - Idempotency unchanged (`provider_event_id`).
 
 **File:** `sendgrid_webhook.py` + `apply_provider_event`.
@@ -284,12 +304,35 @@ On SendGrid `spamreport` / `unsubscribe` / `group_unsubscribe` (and optionally p
 - Webhook verifies with correct **client** webhook key
 - Multi identity CRUD + toggle + primary constraints
 - Domain auth mock on client SendGrid (DNS records + verify)
-- Resolver: primary / override / auto-enable failover
+- Resolver: primary / override / auto-enable failover (`account_override` / `failover_identity` sources)
 - Spam without payment → override to B; other accounts still A
 - Spam/unsub with payment → agreed behaviour
 - True global opt-out still blocks when configured
 - Communication stores `from_email` / identity id
 - Adaptive/eligibility don’t wrongly block failover sends
+- Serialize returns send-time `from_email` + `from_failover` (not only profile `email_from`)
+- Unsubscribe list includes `from_email`
+- `serialize_active_override` returns previous/current for active override
+
+**File:** `tests/test_client_sendgrid.py`
+
+---
+
+## BE-14. Staff read surfaces (done — closes FE-facing API gaps)
+
+These were missing after the send/failover path shipped; FE screens only show what the API returns.
+
+| Surface | Behaviour |
+|---|---|
+| Communications list/detail | `from_email`, `from_name`, `sender_identity_id`, `from_failover`; keep `email_from` as profile |
+| Comms export | Prefer stored `from_email`; include `from_failover` |
+| `GET /payflow/email-unsubscribes` | `from_email` / `sender_email` (+ optional `sender_identity_id`, `communication_id`) |
+| Unsubscribe event model | Columns `from_email`, `sender_identity_id`, `communication_id` (schema_sync additive) |
+| Preference / staff / provider unsub | `_record_event` fills From from args or latest email communication |
+| `GET /payflow/accounts/{id}/sender-override` | Active override payload for case panel |
+| Email subject performance | Query `sender=` (exact `communications.from_email`); `filter_options.senders` |
+
+Also see: [EMAIL_UNSUBSCRIBE_API.md](./EMAIL_UNSUBSCRIBE_API.md), [EMAIL_SUBJECT_PERFORMANCE_API.md](./EMAIL_SUBJECT_PERFORMANCE_API.md).
 
 ---
 
@@ -350,10 +393,11 @@ On SendGrid `spamreport` / `unsubscribe` / `group_unsubscribe` (and optionally p
 
 ## FE-5. Communication / case visibility
 
-**Files:** `CommDetailPage.tsx`, case communication lists, export dialog
+**Files:** `CommDetailPage.tsx` / `CommsPage.tsx`, case communication lists, export dialog
 
-- Show **actual From used** on the communication (from BE field), not live client primary
-- If failover happened, show badge: “Sent via failover From” + reason if available
+- Show **actual From used** via BE `from_email` (not live client primary / not `email_from` alone)
+- If `from_failover` (or restriction/timeline cue), show badge: “Sent via failover” + reason if available
+- BE contract is ready; ProductSuite-FE `displayedFrom` / `failoverCue` already prefer these fields
 
 ---
 
@@ -361,9 +405,20 @@ On SendGrid `spamreport` / `unsubscribe` / `group_unsubscribe` (and optionally p
 
 **Files:** `EmailUnsubscribesPage.tsx`, `CaseDetailPage.tsx`
 
+- Show **Original From** from list item `from_email` / `sender_email`
 - Show whether event caused **global unsub** vs **From failover**
-- Show blocked From + active From override on the case
+- Case: load `GET /payflow/accounts/{id}/sender-override` for blocked + active From
 - Staff action (optional later): clear override / force primary / force global unsub
+
+---
+
+## FE-6b. Email subject performance — sender filter
+
+**Files:** Dashboard email-subjects section / `EmailSubjectFilters`
+
+- Add **Sender Email** filter when `filter_options.senders` is non-empty
+- Pass query/body field `sender` (exact From address) on list / details / trend / insight
+- Lovable mock already has this UI; ProductSuite-FE still needs the filter wired to BE
 
 ---
 
@@ -400,7 +455,8 @@ On SendGrid `spamreport` / `unsubscribe` / `group_unsubscribe` (and optionally p
 6. **Store From on communications + resolver uses primary**  
 7. **Account override + spam/unsub failover (point 3)**  
 8. **Adaptive/eligibility/consent alignment + tests**  
-9. **Staff visibility (comm detail, unsub list)**
+9. **Staff visibility (comm detail, unsub list)** — BE read fields/APIs done (BE-14); finish FE wiring where still mock/missing  
+10. **Subject performance sender filter** — BE done; ProductSuite-FE filter UI/API client remaining
 
 ---
 

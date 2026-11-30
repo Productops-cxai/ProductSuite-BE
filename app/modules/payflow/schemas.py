@@ -1341,6 +1341,10 @@ class PayflowEmailUnsubscribePublicEvent(BaseModel):
     source: str
     review_required: bool = False
     unsubscribed_at: Optional[str] = None
+    from_email: Optional[str] = None
+    sender_email: Optional[str] = None
+    sender_identity_id: Optional[int] = None
+    communication_id: Optional[int] = None
 
 
 class PayflowEmailPreferencePublic(BaseModel):
@@ -1370,6 +1374,10 @@ class PayflowEmailUnsubscribeListItem(BaseModel):
     source: str
     review_required: bool = False
     unsubscribed_at: Optional[str] = None
+    from_email: Optional[str] = None
+    sender_email: Optional[str] = None
+    sender_identity_id: Optional[int] = None
+    communication_id: Optional[int] = None
 
 
 class PayflowEmailUnsubscribeListResponse(BaseModel):
@@ -2169,6 +2177,31 @@ class PayflowSenderIdentityResponse(BaseModel):
 
 class PayflowSenderIdentityListResponse(BaseModel):
     items: List[PayflowSenderIdentityResponse] = Field(default_factory=list)
+
+
+class PayflowAccountSenderOverrideDetail(BaseModel):
+    id: Optional[int] = None
+    previous: Optional[str] = None
+    current: Optional[str] = None
+    reason: Optional[str] = None
+    effective: Optional[str] = None
+    status: Optional[str] = None
+
+
+class PayflowAccountSenderOverrideResponse(BaseModel):
+    active: bool = False
+    status: Optional[str] = None
+    account_id: int
+    client_id: Optional[int] = None
+    reason: Optional[str] = None
+    reason_label: Optional[str] = None
+    payment_gate: Optional[bool] = None
+    effective_at: Optional[str] = None
+    previous_email: Optional[str] = None
+    previous_identity_id: Optional[int] = None
+    current_email: Optional[str] = None
+    current_identity_id: Optional[int] = None
+    override: Optional[PayflowAccountSenderOverrideDetail] = None
 
 
 class PayflowSenderDomainItem(BaseModel):

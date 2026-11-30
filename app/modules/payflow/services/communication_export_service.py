@@ -365,7 +365,23 @@ class CommunicationExportService:
             "id": row.id,
             "code": row.code,
             "sent_at": when.isoformat() if when else None,
-            "from_email": (row.client.email_from if row.client else None) or None,
+            "from_email": (row.from_email or (row.client.email_from if row.client else None)) or None,
+            "from_name": row.from_name,
+            "sender_identity_id": row.sender_identity_id,
+            "from_failover": (
+                "from failover" in (row.restriction_reason or "").lower()
+                or "sent via failover" in (row.restriction_reason or "").lower()
+                or any(
+                    isinstance(ev, dict)
+                    and (
+                        "failover" in " ".join(
+                            str(ev.get(k) or "") for k in ("label", "detail", "event_type")
+                        ).lower()
+                    )
+                    for ev in list(row.events or [])
+                )
+            ),
+            "restriction_reason": row.restriction_reason,
             "to_email": row.recipient,
             "subject": row.subject,
             "status": row.status,

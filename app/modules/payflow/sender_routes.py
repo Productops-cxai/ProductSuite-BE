@@ -9,6 +9,7 @@ from app.modules.payflow.deps import DbSession, PayflowEditClient, RequirePayflo
 from app.modules.payflow.routes import _assert_client_permission, _assert_view_client, _map_error
 from app.modules.payflow.schemas import (
     MessageResponse,
+    PayflowAccountSenderOverrideResponse,
     PayflowEmailProviderStatusResponse,
     PayflowEmailProviderUpsertRequest,
     PayflowSenderDomainListResponse,
@@ -19,6 +20,7 @@ from app.modules.payflow.schemas import (
     PayflowSenderIdentityUpdateRequest,
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
+from app.modules.payflow.services.account_service import PayflowAccountService
 from app.modules.payflow.services.email_provider_service import PayflowEmailProviderService
 from app.modules.payflow.services.sender_identity_service import PayflowSenderIdentityService
 
@@ -228,5 +230,21 @@ def delete_sender_identity(
     try:
         PayflowSenderIdentityService(db).delete(client_id, identity_id)
         return {"message": "Sender identity deleted"}
+    except AppError as exc:
+        raise _map_error(exc) from exc
+
+
+@router.get(
+    "/accounts/{account_id}/sender-override",
+    response_model=PayflowAccountSenderOverrideResponse,
+)
+def get_account_sender_override(
+    account_id: int, user: RequirePayflowProduct, db: DbSession
+):
+    """Active From failover override for a case (read-only)."""
+    try:
+        # Enforces account visibility (view_customer_accounts / view_collection_cases).
+        PayflowAccountService(db).get_account(user, account_id)
+        return PayflowSenderIdentityService(db).serialize_active_override(account_id)
     except AppError as exc:
         raise _map_error(exc) from exc

@@ -81,11 +81,15 @@ Resolve the preference page.
   "comment": "Please only call me",
   "source": "preference_page",
   "review_required": true,
-  "unsubscribed_at": "2026-11-12T17:00:00+00:00"
+  "unsubscribed_at": "2026-11-12T17:00:00+00:00",
+  "from_email": "collections@acme.com",
+  "sender_email": "collections@acme.com",
+  "sender_identity_id": 4,
+  "communication_id": 881
 }
 ```
 
-`source` values: `preference_page` | `one_click` | `staff`.
+`source` values: `preference_page` | `one_click` | `staff` | `provider`.
 
 ---
 
@@ -203,7 +207,11 @@ Needs `view_communications` (scoped to visible clients).
       "comment": null,
       "source": "preference_page",
       "review_required": true,
-      "unsubscribed_at": "2026-11-12T17:00:00+00:00"
+      "unsubscribed_at": "2026-11-12T17:00:00+00:00",
+      "from_email": "collections@acme.com",
+      "sender_email": "collections@acme.com",
+      "sender_identity_id": 4,
+      "communication_id": 881
     }
   ],
   "total": 1,
@@ -214,7 +222,18 @@ Needs `view_communications` (scoped to visible clients).
 }
 ```
 
+| Field | Meaning for FE |
+|-------|----------------|
+| `from_email` / `sender_email` | From on the originating collection email when known (same value; both returned for older FE helpers) |
+| `sender_identity_id` | Optional identity id used on that send |
+| `communication_id` | Optional originating communication |
+| `source` | `preference_page` \| `one_click` \| `staff` \| `provider` (SendGrid spam/unsub that forced global stop) |
+
+New events store From on `payflow_email_unsubscribe_events`. Legacy rows may fill From via best-effort latest email communication for the account.
+
 Suggested FE route: `/payflow/email-unsubscribes` (permission: `view_communications`). Nav label suggestion: **Email Unsubscribes** (near Communications).
+
+**Related (multi-From failover):** case active override is **not** this list — use `GET /payflow/accounts/{account_id}/sender-override`. See [SENDGRID_DNS_MULTI_EMAIL_WORK_BREAKDOWN.md](./SENDGRID_DNS_MULTI_EMAIL_WORK_BREAKDOWN.md) BE-2 / BE-14.
 
 ---
 
@@ -223,8 +242,8 @@ Suggested FE route: `/payflow/email-unsubscribes` (permission: `view_communicati
 | Screen | Behaviour |
 |--------|-----------|
 | Public `/email-preferences/:token` | Resolve → if subscribed and `collect_reasons`, show optional checklist + comment → POST unsubscribe with `source: "preference_page"` (empty reasons OK) → if unsubscribed, show resubscribe |
-| Staff list `/payflow/email-unsubscribes` | Table from `GET /email-unsubscribes` (client / search / date / **review** filters) → show Review Required badge → link to case |
-| Case detail | If `email_consent === false`, call `GET .../email-unsubscribe` and show reason labels + comment + Review Required badge when flagged |
+| Staff list `/payflow/email-unsubscribes` | Table from `GET /email-unsubscribes` (client / search / date / **review** filters) → show **Original From** (`from_email`) → Review Required badge → link to case |
+| Case detail | If `email_consent === false`, call `GET .../email-unsubscribe` and show reason labels + comment + Review Required badge when flagged. For From failover (consent may still be true), call `GET .../sender-override` |
 | Ops “Mark unsubscribed” | Existing consent toggle; optionally pass `reasons` / `comment` |
 
 ---

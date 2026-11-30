@@ -58,7 +58,7 @@ class ResolvedSender:
     from_name: str | None
     identity_id: int | None
     api_key: str | None
-    source: str  # platform | identity | legacy_email_from
+    source: str  # platform | identity | account_override | failover_identity | unresolved | legacy_email_from
 
 
 class PayflowSenderIdentityService:
@@ -444,6 +444,67 @@ class PayflowSenderIdentityService:
             .first()
         )
 
+    def serialize_active_override(self, account_id: int) -> dict[str, Any]:
+        """Staff read model for case UI: active From failover override, if any."""
+        ov = self.get_active_override(account_id)
+        if ov is None:
+            return {
+                "active": False,
+                "status": None,
+                "account_id": account_id,
+                "override": None,
+            }
+        blocked = (
+            self.db.get(PayflowClientSenderIdentityModel, ov.blocked_identity_id)
+            if ov.blocked_identity_id
+            else None
+        )
+        active = (
+            self.db.get(PayflowClientSenderIdentityModel, ov.active_identity_id)
+            if ov.active_identity_id
+            else None
+        )
+        previous_email = blocked.email if blocked else None
+        current_email = active.email if active else None
+        reason = (ov.reason or "").strip() or None
+        reason_label = None
+        if reason:
+            low = reason.lower()
+            if low in {"spamreport", "spam"}:
+                reason_label = (
+                    "Sender-specific technical failure: customer mailbox reported spam "
+                    f"on {previous_email or 'the previous From'}."
+                )
+            elif "unsub" in low:
+                reason_label = (
+                    "Sender-specific technical failure: customer unsubscribed from mail "
+                    f"sent via {previous_email or 'the previous From'}."
+                )
+            else:
+                reason_label = reason
+        return {
+            "active": True,
+            "status": "Active",
+            "account_id": account_id,
+            "client_id": ov.client_id,
+            "reason": reason,
+            "reason_label": reason_label,
+            "payment_gate": bool(ov.payment_gate),
+            "effective_at": ov.created_at.isoformat() if ov.created_at else None,
+            "previous_email": previous_email,
+            "previous_identity_id": ov.blocked_identity_id,
+            "current_email": current_email,
+            "current_identity_id": ov.active_identity_id,
+            "override": {
+                "id": ov.id,
+                "previous": previous_email,
+                "current": current_email,
+                "reason": reason_label or reason,
+                "effective": ov.created_at.isoformat() if ov.created_at else None,
+                "status": "Active",
+            },
+        }
+
     def resolve_for_account(
         self,
         *,
@@ -490,7 +551,7 @@ class PayflowSenderIdentityService:
                         from_name=(ident.display_name or display_fallback),
                         identity_id=ident.id,
                         api_key=api_key,
-                        source="identity",
+                        source="account_override",
                     )
 
         # Primary verified+enabled.
@@ -533,7 +594,7 @@ class PayflowSenderIdentityService:
                 from_name=(nxt.display_name or display_fallback),
                 identity_id=nxt.id,
                 api_key=api_key,
-                source="identity",
+                source="failover_identity",
             )
 
         provider = self.providers.get_provider_row(client.id)
