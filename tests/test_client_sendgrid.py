@@ -251,6 +251,13 @@ def test_failover_without_payment_switches_from(db_session, first_party_client, 
         client=first_party_client, account=account
     )
     assert resolved.from_email == "b@clientx.com"
+    assert resolved.source == "account_override"
+
+    payload = PayflowSenderIdentityService(db_session).serialize_active_override(account.id)
+    assert payload["active"] is True
+    assert payload["current_email"] == "b@clientx.com"
+    assert payload["previous_email"] == "a@clientx.com"
+    assert payload["override"]["status"] == "Active"
 
 
 def test_failover_with_payment_sets_global_unsub(db_session, first_party_client, fernet_key):
@@ -459,4 +466,82 @@ def test_spam_event_payload_includes_from_email(db_session, first_party_client, 
     )
     assert (ev.payload or {}).get("from_email") == "a@clientx.com"
     assert (ev.payload or {}).get("sender_identity_id") == a.id
+
+
+def test_communication_serialize_returns_send_time_from(db_session, first_party_client):
+    first_party_client.email_from = "profile@clientx.com"
+    account = _account(db_session, first_party_client, ref="SG-SER-1")
+    comm = PayflowCommunicationModel(
+        code="COM-SG-SER",
+        client_id=first_party_client.id,
+        account_id=account.id,
+        channel="Email",
+        purpose="Payment Reminder",
+        status=PayflowCommStatus.SENT.value,
+        from_email="wire@clientx.com",
+        from_name="Wire Name",
+        events=[{"label": "Sent via failover", "detail": "Account-level sender override"}],
+        balance=1.0,
+    )
+    db_session.add(comm)
+    db_session.commit()
+    db_session.refresh(comm)
+
+    payload = PayflowCommunicationService(db_session)._serialize(comm)
+    assert payload["email_from"] == "profile@clientx.com"
+    assert payload["from_email"] == "wire@clientx.com"
+    assert payload["from_name"] == "Wire Name"
+    assert payload["from_failover"] is True
+
+
+def test_unsubscribe_list_includes_from_email(db_session, first_party_client):
+    from app.infrastructure.database.models import (
+        PayflowEmailUnsubscribeEventModel,
+        UserModel,
+    )
+    from app.modules.payflow.services.email_preference_service import (
+        PayflowEmailPreferenceService,
+    )
+
+    account = _account(db_session, first_party_client, ref="SG-UNSUB-1")
+    account.email_consent = False
+    db_session.add(
+        PayflowCommunicationModel(
+            code="COM-SG-UNSUB",
+            client_id=first_party_client.id,
+            account_id=account.id,
+            channel="Email",
+            purpose="Payment Reminder",
+            status=PayflowCommStatus.SENT.value,
+            from_email="sent@clientx.com",
+            balance=1.0,
+        )
+    )
+    db_session.add(
+        PayflowEmailUnsubscribeEventModel(
+            account_id=account.id,
+            client_id=first_party_client.id,
+            reasons=["prefer_no_email"],
+            source="preference_page",
+            review_required=False,
+            from_email="sent@clientx.com",
+            email_masked="s***t@clientx.com",
+        )
+    )
+    db_session.commit()
+
+    user = db_session.query(UserModel).filter(UserModel.email == "admin@payflow.ai").one()
+    with patch(
+        "app.modules.payflow.services.access_context_service.AccessContextService.is_operations_admin",
+        return_value=True,
+    ), patch(
+        "app.modules.payflow.services.access_context_service.AccessContextService.can",
+        return_value=True,
+    ):
+        result = PayflowEmailPreferenceService(db_session).list_unsubscribes(user, limit=10)
+
+    assert result["total"] >= 1
+    row = next(i for i in result["items"] if i["account_id"] == account.id)
+    assert row["from_email"] == "sent@clientx.com"
+    assert row["sender_email"] == "sent@clientx.com"
 

@@ -72,6 +72,8 @@ class SubjectFilters:
     purpose: str | None = None
     # Communication variant key: "main", "age_65_plus", "country_ca", ... (FR-09)
     audience: str | None = None
+    # Exact From address used on the wire (communications.from_email).
+    sender: str | None = None
     start: datetime | None = None  # inclusive
     end: datetime | None = None  # exclusive
     search: str | None = None
@@ -129,6 +131,7 @@ class PayflowEmailSubjectService:
         reminder_stage: str | None = None,
         purpose: str | None = None,
         audience: str | None = None,
+        sender: str | None = None,
         search: str | None = None,
     ) -> SubjectFilters:
         """The user's selection, limited to the clients they are allowed to see."""
@@ -164,10 +167,31 @@ class PayflowEmailSubjectService:
             reminder_stage=stage,
             purpose=(purpose or "").strip() or None,
             audience=(audience or "").strip() or None,
+            sender=(sender or "").strip().lower() or None,
             start=datetime(first.year, first.month, first.day, tzinfo=timezone.utc),
             end=datetime(last.year, last.month, last.day, tzinfo=timezone.utc) + timedelta(days=1),
             search=normalize_subject(search) or None,
         )
+
+    def _sender_filter_options(self, client_ids: list[int] | None) -> list[str]:
+        """Distinct From addresses already used on tracked emails (for the Sender filter)."""
+        q = (
+            self.db.query(C.from_email)
+            .filter(
+                C.channel == "Email",
+                C.from_email.isnot(None),
+                C.subject_key.isnot(None),
+            )
+            .distinct()
+        )
+        if client_ids is not None:
+            q = q.filter(C.client_id.in_(client_ids or [-1]))
+        values = []
+        for (email,) in q.order_by(C.from_email.asc()).all():
+            cleaned = (email or "").strip()
+            if cleaned and cleaned not in values:
+                values.append(cleaned)
+        return values
 
     def _conditions(self, filters: SubjectFilters) -> list[Any]:
         conditions = [C.channel == "Email", C.subject_key.isnot(None), C.sent_at.isnot(None)]
@@ -183,6 +207,8 @@ class PayflowEmailSubjectService:
             conditions.append(C.purpose == filters.purpose)
         if filters.audience:
             conditions.append(C.message_audience == filters.audience)
+        if filters.sender:
+            conditions.append(func.lower(C.from_email) == filters.sender.lower())
         if filters.start is not None:
             conditions.append(C.sent_at >= filters.start)
         if filters.end is not None:
@@ -359,6 +385,7 @@ class PayflowEmailSubjectService:
             ],
             "reminder_stages": list(REMINDER_STAGES),
             "purposes": list(MESSAGE_PURPOSES),
+            "senders": self._sender_filter_options(allowed),
         }
 
     def _measurement(self) -> dict[str, Any]:

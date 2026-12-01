@@ -661,6 +661,11 @@ class PayflowEmailUnsubscribeEventModel(Base):
     account_reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
     customer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     email_masked: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # From address on the originating collection email (when known).
+    from_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender_identity_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # No FK — payflow_communications is declared later; avoid create_all cycles.
+    communication_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )

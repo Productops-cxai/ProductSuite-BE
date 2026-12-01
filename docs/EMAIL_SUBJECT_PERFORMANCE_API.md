@@ -41,6 +41,7 @@ General points:
 | `strategy_id` | number | workflow |
 | `reminder_stage` | `First reminder`, `Second reminder`, `Final reminder`, `Payment plan`, `Promise to pay` | |
 | `purpose` | e.g. `Payment Reminder`, `Firm Reminder` | email purpose |
+| `sender` | exact From address | filters on `communications.from_email` (send-time From, case-insensitive) |
 | `search` | text | matches the subject |
 
 ## The metrics object
@@ -77,7 +78,8 @@ Dashboard section. Query: shared filters, plus `sort` (`completed` default; any 
     "portfolios": [{"id": 4, "name": "Portfolio A", "client_id": 1}],
     "workflows": [{"id": 9, "name": "Early stage", "client_id": 1}],
     "reminder_stages": ["First reminder", "Second reminder", "Final reminder", "Payment plan", "Promise to pay"],
-    "purposes": ["Payment Reminder", "Firm Reminder", "..."]
+    "purposes": ["Payment Reminder", "Firm Reminder", "..."],
+    "senders": ["collections@client.com", "payments@client.com"]
   },
   "measurement": {
     "min_deliveries": 100,
@@ -150,7 +152,7 @@ Popup for one subject. Query: shared filters (`search` is ignored), `subject_key
 
 ## 3. `POST /dashboard/email-subjects/insight`
 
-AI explanation from the tracked numbers. Body: the shared filters as JSON fields, plus:
+AI explanation from the tracked numbers. Body: the shared filters as JSON fields (including optional `sender`), plus:
 
 | Field | Values |
 |---|---|

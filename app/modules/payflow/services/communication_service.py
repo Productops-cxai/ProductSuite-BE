@@ -329,6 +329,36 @@ class PayflowCommunicationService:
         events.append({"at": _utcnow().isoformat(), "label": label, "detail": detail})
         row.events = events[-80:]
 
+    def _record_provider_unsubscribe_event(
+        self,
+        account: PayflowAccountModel,
+        row: PayflowCommunicationModel,
+        *,
+        source: str,
+        provider_event: str,
+    ) -> None:
+        """Staff unsubscribe list row when provider spam/unsub forces global stop."""
+        try:
+            from app.modules.payflow.services.email_preference_service import (
+                PayflowEmailPreferenceService,
+            )
+
+            PayflowEmailPreferenceService(self.db)._record_event(
+                account,
+                reasons=[],
+                comment=f"Provider event: {provider_event}",
+                source=source,
+                from_email=row.from_email,
+                sender_identity_id=row.sender_identity_id,
+                communication_id=row.id,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "failed to record provider unsubscribe event account_id=%s comm=%s",
+                account.id,
+                row.id,
+            )
+
     def _record_event_row(
         self,
         row: PayflowCommunicationModel,
@@ -413,6 +443,23 @@ class PayflowCommunicationService:
         if row.delivered_at or row.status == PayflowCommStatus.DELIVERED.value:
             return "Delivered · no open yet"
         return row.engagement
+
+    @staticmethod
+    def _from_failover_flag(row: PayflowCommunicationModel) -> bool:
+        """True when this send used (or recorded) a From failover / account override."""
+        reason = (row.restriction_reason or "").lower()
+        if "from failover" in reason or "sent via failover" in reason:
+            return True
+        for ev in list(row.events or []):
+            if not isinstance(ev, dict):
+                continue
+            blob = " ".join(
+                str(ev.get(k) or "")
+                for k in ("label", "detail", "event_type", "type", "reason")
+            ).lower()
+            if "failover" in blob or "account-level override" in blob or "account override" in blob:
+                return True
+        return False
 
     def _serialize(self, row: PayflowCommunicationModel, *, user: UserModel | None = None) -> dict[str, Any]:
         account = row.account
@@ -536,7 +583,13 @@ class PayflowCommunicationService:
             ),
             "brand_name": client.brand_name or (client.name if client else None),
             "sender_name": client.sender_name,
+            # Profile branding From (may change after send). Prefer from_email for display.
             "email_from": client.email_from,
+            # Send-time From persisted on the communication row.
+            "from_email": row.from_email,
+            "from_name": row.from_name,
+            "sender_identity_id": row.sender_identity_id,
+            "from_failover": self._from_failover_flag(row),
             "sms_sender_id": client.sms_sender_id,
             "provider": row.provider,
             "provider_message_id": row.provider_message_id,
@@ -1075,7 +1128,11 @@ class PayflowCommunicationService:
         )
         if channel_norm != "SMS" and (
             sender_source == "unresolved"
-            or (sender_source == "identity" and (not brand_from or not sender_api_key))
+            or (
+                sender_source
+                in {"identity", "account_override", "failover_identity"}
+                and (not brand_from or not sender_api_key)
+            )
         ):
             reason = (
                 "No verified client From address / SendGrid API key available for send. "
@@ -1165,6 +1222,22 @@ class PayflowCommunicationService:
         self.db.add(comm)
         self.db.flush()
         self._record_event_row(comm, event_type="prepared", label="Communication Prepared")
+        if channel_norm != "SMS" and sender_source in {
+            "account_override",
+            "failover_identity",
+        }:
+            detail = (
+                "Account-level sender override"
+                if sender_source == "account_override"
+                else "Primary sender unavailable; next eligible sender by priority"
+            )
+            self._record_event_row(
+                comm,
+                event_type="from_failover_send",
+                label="Sent via failover",
+                detail=detail,
+                payload={"from_email": brand_from, "source": sender_source},
+            )
         try:
             from app.modules.payflow.services.email_tracking import apply_tracking
 
@@ -1712,8 +1785,14 @@ class PayflowCommunicationService:
                             row.restriction_reason = (
                                 f"Provider event: {et} (no alternate From)"
                             )
+                            self._record_provider_unsubscribe_event(
+                                account, row, source="provider", provider_event=et
+                            )
                     else:
                         account.email_consent = False
+                        self._record_provider_unsubscribe_event(
+                            account, row, source="provider", provider_event=et
+                        )
         elif et in {"group_resubscribe", "resubscribe"}:
             # SendGrid / ESP resubscribe — restore email consent only (do not change SMS).
             self._append_json_event(row, "Email Resubscribed", f"Provider event: {et}")

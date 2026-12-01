@@ -95,6 +95,7 @@ class FilterOptions(BaseModel):
     workflows: List[NamedOption]
     reminder_stages: List[str]
     purposes: List[str]
+    senders: List[str] = []
 
 
 class EmailSubjectsResponse(BaseModel):
@@ -174,6 +175,7 @@ class InsightRequest(BaseModel):
     strategy_id: Optional[int] = None
     reminder_stage: Optional[str] = None
     purpose: Optional[str] = None
+    sender: Optional[str] = None
     search: Optional[str] = None
 
 
@@ -389,6 +391,10 @@ def _filters(
         default=None,
         description='communication variant: "main", "age_65_plus", "country_ca", ...',
     ),
+    sender: Optional[str] = Query(
+        default=None,
+        description="exact From email used on the wire (communications.from_email)",
+    ),
     search: Optional[str] = Query(default=None),
 ) -> SubjectFilters:
     try:
@@ -403,6 +409,7 @@ def _filters(
             reminder_stage=reminder_stage,
             purpose=purpose,
             audience=audience,
+            sender=sender,
             search=search,
         )
     except AppError as exc:
@@ -476,6 +483,7 @@ def generate_email_subject_insight(payload: InsightRequest, user: RequirePayflow
             strategy_id=payload.strategy_id,
             reminder_stage=payload.reminder_stage,
             purpose=payload.purpose,
+            sender=payload.sender,
             search=payload.search,
         )
         return PayflowEmailSubjectAiService(db).insight(
