@@ -121,7 +121,9 @@ Suggested FE route: `/email-preferences/:token` (public, outside PayFlow shell).
 
 ### 3. `POST /public/email-preferences/{token}/resubscribe`
 
-No body. Sets `email_consent = true`. Response same public shape (`subscribed: true`).
+No body. Sets `email_consent = true`, writes a `payflow_email_unsubscribe_events` row with `action=resubscribe`, and records engagement `email_resubscribed`.
+
+Response same public shape (`subscribed: true`) plus additive `last_resubscribe`.
 
 ---
 
@@ -140,8 +142,9 @@ Existing endpoint — **additive** optional fields. Still requires send-communic
 ```
 
 - `email_consent` (required bool) — unchanged
-- `reasons` / `comment` — optional; recorded only when flipping **to** unsubscribed
-- Staff-selected review reasons also set `review_required` on the event
+- `reasons` / `comment` — optional; recorded when flipping **to** unsubscribed; comment also stored when restoring consent
+- Staff restore (`email_consent: true`) records `action=resubscribe` + engagement `email_resubscribed`
+- Staff-selected review reasons also set `review_required` on unsubscribe events
 
 Returns the account object (existing shape).
 
@@ -149,7 +152,7 @@ Returns the account object (existing shape).
 
 ### 5. `GET /accounts/{account_id}/email-unsubscribe`
 
-Latest unsubscribe event for a case (for case detail).
+Latest unsubscribe **and** resubscribe events for a case (for case detail).
 
 Needs `view_communications` for that client (or ops admin).
 
@@ -158,17 +161,30 @@ Needs `view_communications` for that client (or ops admin).
   "account_id": 15,
   "last_unsubscribe": {
     "id": 12,
+    "action": "unsubscribe",
     "reasons": ["dispute"],
     "reason_labels": ["Dispute this debt / do not believe I owe this"],
     "comment": null,
     "source": "preference_page",
     "review_required": true,
-    "unsubscribed_at": "2026-11-12T17:00:00+00:00"
+    "unsubscribed_at": "2026-11-12T17:00:00+00:00",
+    "occurred_at": "2026-11-12T17:00:00+00:00"
+  },
+  "last_resubscribe": {
+    "id": 18,
+    "action": "resubscribe",
+    "reasons": [],
+    "reason_labels": [],
+    "comment": null,
+    "source": "preference_page",
+    "review_required": false,
+    "resubscribed_at": "2026-12-01T20:15:00+00:00",
+    "occurred_at": "2026-12-01T20:15:00+00:00"
   }
 }
 ```
 
-`last_unsubscribe` may be `null`.
+`last_unsubscribe` / `last_resubscribe` may be `null`.
 
 ---
 
@@ -231,6 +247,8 @@ Needs `view_communications` (scoped to visible clients).
 
 New events store From on `payflow_email_unsubscribe_events`. Legacy rows may fill From via best-effort latest email communication for the account.
 
+Column `action` is `unsubscribe` or `resubscribe` (null on older rows = unsubscribe). Staff unsubscribes list only uses unsubscribe rows.
+
 Suggested FE route: `/payflow/email-unsubscribes` (permission: `view_communications`). Nav label suggestion: **Email Unsubscribes** (near Communications).
 
 **Related (multi-From failover):** case active override is **not** this list — use `GET /payflow/accounts/{account_id}/sender-override`. See [SENDGRID_DNS_MULTI_EMAIL_WORK_BREAKDOWN.md](./SENDGRID_DNS_MULTI_EMAIL_WORK_BREAKDOWN.md) BE-2 / BE-14.
@@ -243,8 +261,48 @@ Suggested FE route: `/payflow/email-unsubscribes` (permission: `view_communicati
 |--------|-----------|
 | Public `/email-preferences/:token` | Resolve → if subscribed and `collect_reasons`, show optional checklist + comment → POST unsubscribe with `source: "preference_page"` (empty reasons OK) → if unsubscribed, show resubscribe |
 | Staff list `/payflow/email-unsubscribes` | Table from `GET /email-unsubscribes` (client / search / date / **review** filters) → show **Original From** (`from_email`) → Review Required badge → link to case |
-| Case detail | If `email_consent === false`, call `GET .../email-unsubscribe` and show reason labels + comment + Review Required badge when flagged. For From failover (consent may still be true), call `GET .../sender-override` |
-| Ops “Mark unsubscribed” | Existing consent toggle; optionally pass `reasons` / `comment` |
+| Case detail | Call `GET .../email-unsubscribe`: if unsubscribed show reasons/comment; if consented show `last_resubscribe` when present. For From failover, call `GET .../sender-override` |
+| Ops “Mark unsubscribed” / Restore consent | Existing consent toggle; optionally pass `reasons` / `comment`; restore also writes a resubscribe event |
+
+---
+
+## FE work for resubscribe trail (BE already shipped — FE follow-up)
+
+BE now records resubscribe in DB and returns it on APIs. FE work below is display/types only so ops can see that a customer/staff resubscribed.
+
+### Additive API fields (ignore-safe for old FE)
+
+| API | New / extended fields |
+|-----|------------------------|
+| `GET` / `POST …/public/email-preferences/{token}` (+ unsubscribe/resubscribe responses) | `last_resubscribe` (same event shape as `last_unsubscribe`, or `null`) |
+| Event object (`last_unsubscribe` / `last_resubscribe`) | `action` (`unsubscribe` \| `resubscribe`), `occurred_at`, `resubscribed_at` (set on resubscribe; `unsubscribed_at` stays for unsubscribe) |
+| `GET /payflow/accounts/{id}/email-unsubscribe` | `last_resubscribe` added beside existing `last_unsubscribe` |
+| Adaptive / engagement labels (optional) | event type `email_resubscribed` → e.g. “Resubscribed to email” |
+| Source labels | existing `preference_page` / `staff`; also `provider` for ESP resubscribe |
+
+Example staff response (already live on BE):
+
+```json
+{
+  "account_id": 15,
+  "last_unsubscribe": { "id": 12, "action": "unsubscribe", "unsubscribed_at": "...", "occurred_at": "..." },
+  "last_resubscribe": { "id": 18, "action": "resubscribe", "source": "preference_page", "resubscribed_at": "...", "occurred_at": "..." }
+}
+```
+
+### Suggested FE checklist
+
+1. **Types** — extend `EmailUnsubscribeEvent` with optional `action`, `occurred_at`, `resubscribed_at`; extend account unsubscribe response + public preference type with optional `last_resubscribe`.
+2. **Case detail** — call `GET .../email-unsubscribe` whenever the user can `view_communications` (not only when consent is `false`).  
+   - If `email_consent === false`: keep showing unsubscribe reasons / comment / source / `unsubscribed_at` (or `occurred_at`).  
+   - If consent is not `false` and `last_resubscribe` is present: show **Resubscribed** timestamp + source (`preference_page` → “Preference page”, `staff` → “Staff”, `provider` → “Email provider”).
+3. **Public preference page** — optional: after successful resubscribe, `setPref(res)` already works; you may surface `last_resubscribe` if useful. No functional change required.
+4. **Adaptive timeline labels** (optional) — map `email_resubscribed` → “Resubscribed to email”.
+5. **Do not change** staff Email Unsubscribes list filters for resubscribe rows — BE list still returns only accounts with `email_consent = false` and unsubscribe actions.
+
+### Out of scope for FE
+
+- Writing resubscribe rows / engagement events (BE-only)
 
 ---
 
@@ -252,7 +310,7 @@ Suggested FE route: `/payflow/email-unsubscribes` (permission: `view_communicati
 
 - Attaches / omits unsubscribe footer + List-Unsubscribe on **collection** send only when the client has Allow Unsubscribe Option applied (default omitted).
 - One-click List-Unsubscribe hits the same public unsubscribe URL (form POST).
-- Sets `account.email_consent = false` and records `payflow_email_unsubscribe_events` (with `review_required` when applicable).
+- Sets `account.email_consent = false` / `true` and records `payflow_email_unsubscribe_events` with `action=unsubscribe` or `action=resubscribe` (plus engagement `email_unsubscribed` / `email_resubscribed`).
 - Compliance category label **Unsubscribe Option** (was Consent & Opt-Out).
 - Action `Include Unsubscribe Option` is activatable (capability — does not block sends).
 

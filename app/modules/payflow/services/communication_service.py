@@ -1803,6 +1803,28 @@ class PayflowCommunicationService:
                     row.eligibility_status = "Eligible"
                     if row.restriction_reason and "Provider event:" in (row.restriction_reason or ""):
                         row.restriction_reason = None
+                    try:
+                        from app.modules.payflow.services.email_preference_service import (
+                            ACTION_RESUBSCRIBE,
+                            PayflowEmailPreferenceService,
+                        )
+
+                        PayflowEmailPreferenceService(self.db)._record_event(
+                            account,
+                            reasons=[],
+                            comment=f"Provider event: {et}",
+                            source="provider",
+                            action=ACTION_RESUBSCRIBE,
+                            from_email=row.from_email,
+                            sender_identity_id=row.sender_identity_id,
+                            communication_id=row.id,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "failed to record provider resubscribe event account_id=%s comm=%s",
+                            account.id,
+                            row.id,
+                        )
         elif et in {"deferred"}:
             self._append_json_event(row, "Delivery Deferred", "Temporary delay from provider")
             row.eligibility_status = "Deferred"
