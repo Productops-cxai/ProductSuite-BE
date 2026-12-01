@@ -1877,31 +1877,12 @@ class PayflowImportService:
         )
         existing.timeline = events[-40:]
         recorded_opt_out = existing.email_consent is False
-        payflow_opt_in = False
-        if existing.email_consent is True:
-            try:
-                from app.modules.payflow.services.email_preference_service import (
-                    PayflowEmailPreferenceService,
-                )
-
-                payflow_opt_in = PayflowEmailPreferenceService(
-                    self.db
-                ).has_payflow_managed_opt_in(existing.id)
-            except Exception:  # noqa: BLE001
-                import logging
-
-                logging.getLogger("app.import").exception(
-                    "payflow opt-in check failed for account_id=%s", existing.id
-                )
         self._apply_crm_fields(existing, parsed, original_locked=True)
         # A recorded "no" (unsubscribe link, provider event, staff) stays a "no": a
-        # file can withdraw consent but never give it back via Yes/blank.
-        # Mirror for PayFlow customer/staff resubscribe: a stale CRM "N" must not
-        # wipe a newer PayFlow opt-in (until a later unsubscribe event is recorded).
+        # file can withdraw consent but never give it back. Staff can re-consent on
+        # the account itself.
         if recorded_opt_out:
             existing.email_consent = False
-        elif payflow_opt_in:
-            existing.email_consent = True
         existing.last_crm_refresh_at = now
         self._ensure_human_review_request(existing)
         try:

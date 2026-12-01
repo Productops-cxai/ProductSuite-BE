@@ -1,4 +1,4 @@
-"""Resubscribe must leave a DB trail and survive a stale CRM consent=N file."""
+"""Resubscribe must leave a DB preference event + engagement trail."""
 
 from app.infrastructure.database.models import (
     PayflowAccountModel,
@@ -12,12 +12,6 @@ from app.modules.payflow.services.email_preference_service import (
     PayflowEmailPreferenceService,
     make_email_preference_token,
 )
-from app.modules.payflow.services.import_service import PayflowImportService
-
-
-class Parsed(dict):
-    def __missing__(self, key):
-        return None
 
 
 def _account(db, *, email_consent=False):
@@ -69,35 +63,6 @@ def test_resubscribe_public_writes_event_and_engagement(db_session):
     assert f":pref:{event.id}" in eng.dedupe_key
 
 
-def test_crm_file_cannot_wipe_payflow_resubscribe(db_session):
-    client, account = _account(db_session, email_consent=False)
-    token = make_email_preference_token(account.id)
-    PayflowEmailPreferenceService(db_session).resubscribe_public(token)
-    db_session.refresh(account)
-    assert account.email_consent is True
-
-    row = Parsed(
-        account_id=account.account_reference,
-        customer_name=account.customer_name,
-        customer_first_name="Sameen",
-        customer_last_name="Jafri",
-        outstanding_balance=100.0,
-        original_balance=100.0,
-        collection_status="Active",
-        account_status="OPEN",
-        language="EN",
-        currency_code="CAD",
-        country_code="CA",
-        email=account.email,
-        email_consent=False,
-    )
-    PayflowImportService(db_session)._upsert(account, client, None, row)
-    db_session.commit()
-    db_session.refresh(account)
-
-    assert account.email_consent is True
-
-
 def test_unsubscribe_after_resubscribe_is_latest_action(db_session):
     _, account = _account(db_session, email_consent=True)
     token = make_email_preference_token(account.id)
@@ -107,7 +72,6 @@ def test_unsubscribe_after_resubscribe_is_latest_action(db_session):
 
     db_session.refresh(account)
     assert account.email_consent is False
-    assert svc.has_payflow_managed_opt_in(account.id) is False
 
     actions = [
         e.action or ACTION_UNSUBSCRIBE

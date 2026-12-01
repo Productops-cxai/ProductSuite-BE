@@ -125,8 +125,6 @@ No body. Sets `email_consent = true`, writes a `payflow_email_unsubscribe_events
 
 Response same public shape (`subscribed: true`) plus additive `last_resubscribe`.
 
-CRM/file import will not overwrite that PayFlow customer/staff opt-in with a stale `email_consent=N` while the newest preference event remains that resubscribe (same idea as protecting a recorded unsubscribe from a file saying Yes).
-
 ---
 
 ## Staff endpoints (session auth)
@@ -270,7 +268,7 @@ Suggested FE route: `/payflow/email-unsubscribes` (permission: `view_communicati
 
 ## FE work for resubscribe trail (BE already shipped — FE follow-up)
 
-BE now records resubscribe in DB and returns it on APIs. **No FE change is required for consent to stick** (CRM import protection is BE-only). FE work below is display/types only so ops can see that a customer/staff resubscribed.
+BE now records resubscribe in DB and returns it on APIs. FE work below is display/types only so ops can see that a customer/staff resubscribed.
 
 ### Additive API fields (ignore-safe for old FE)
 
@@ -304,10 +302,7 @@ Example staff response (already live on BE):
 
 ### Out of scope for FE
 
-- Writing resubscribe rows / engagement events  
-- Stopping CRM file from wiping consent after PayFlow resubscribe  
-
-Those are BE-only.
+- Writing resubscribe rows / engagement events (BE-only)
 
 ---
 

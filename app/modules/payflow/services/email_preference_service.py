@@ -38,7 +38,6 @@ _TOKEN_PREFIX = "ep1"
 
 ACTION_UNSUBSCRIBE = "unsubscribe"
 ACTION_RESUBSCRIBE = "resubscribe"
-_PAYFLOW_OPT_IN_SOURCES = frozenset({"preference_page", "staff"})
 
 # Catalog for the preference-page checklist (codes stored on the event).
 EMAIL_UNSUBSCRIBE_REASONS: list[dict[str, str]] = [
@@ -218,24 +217,6 @@ class PayflowEmailPreferenceService:
                 )
             )
         return q.order_by(PayflowEmailUnsubscribeEventModel.id.desc()).first()
-
-    def has_payflow_managed_opt_in(self, account_id: int) -> bool:
-        """True when the newest preference event is a PayFlow customer/staff resubscribe.
-
-        Used so a stale CRM ``email_consent=N`` file does not wipe a PayFlow resubscribe
-        the way a recorded unsubscribe is protected from a file saying Yes.
-        """
-        latest = (
-            self.db.query(PayflowEmailUnsubscribeEventModel)
-            .filter(PayflowEmailUnsubscribeEventModel.account_id == account_id)
-            .order_by(PayflowEmailUnsubscribeEventModel.id.desc())
-            .first()
-        )
-        if latest is None:
-            return False
-        if self._event_action(latest) != ACTION_RESUBSCRIBE:
-            return False
-        return (latest.source or "").strip() in _PAYFLOW_OPT_IN_SOURCES
 
     def _latest_send_from(
         self, account_id: int
