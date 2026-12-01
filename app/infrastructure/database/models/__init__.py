@@ -640,7 +640,7 @@ class PayflowAccountModel(Base):
 
 
 class PayflowEmailUnsubscribeEventModel(Base):
-    """Customer email unsubscribe record (reasons + comment) for staff review."""
+    """Email preference trail (unsubscribe / resubscribe) for staff review and audit."""
 
     __tablename__ = "payflow_email_unsubscribe_events"
 
@@ -651,10 +651,12 @@ class PayflowEmailUnsubscribeEventModel(Base):
     client_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("payflow_clients.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # unsubscribe | resubscribe — null on legacy rows means unsubscribe.
+    action: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     # Preference codes from EMAIL_UNSUBSCRIBE_REASONS (JSON list of strings).
     reasons: Mapped[list | None] = mapped_column(JSON, nullable=True)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # preference_page | one_click | staff
+    # preference_page | one_click | staff | provider
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="preference_page")
     # Set when customer picks a high-risk reason; does not delay unsubscribe itself.
     review_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

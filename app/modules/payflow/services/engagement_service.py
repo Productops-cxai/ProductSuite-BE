@@ -62,6 +62,7 @@ _CUSTOMER_ACTIVITY_EVENT_TYPES = frozenset(
         "plan_created",
         "plan_instalment_missed",
         "email_unsubscribed",
+        "email_resubscribed",
         "email_from_failover",
         "sms_opted_out",
         "email_bounced",
@@ -231,6 +232,8 @@ def map_provider_event_type(
         return "sms_failed" if is_sms else "email_bounced"
     if et in {"unsubscribe", "group_unsubscribe", "spamreport", "spam"}:
         return "email_unsubscribed"
+    if et in {"group_resubscribe", "resubscribe"}:
+        return "email_resubscribed"
     return None
 
 

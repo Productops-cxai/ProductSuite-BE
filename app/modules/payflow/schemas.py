@@ -1335,12 +1335,15 @@ class PayflowEmailUnsubscribeReasonOption(BaseModel):
 
 class PayflowEmailUnsubscribePublicEvent(BaseModel):
     id: int
+    action: Optional[str] = None  # unsubscribe | resubscribe
     reasons: List[str] = []
     reason_labels: List[str] = []
     comment: Optional[str] = None
     source: str
     review_required: bool = False
     unsubscribed_at: Optional[str] = None
+    resubscribed_at: Optional[str] = None
+    occurred_at: Optional[str] = None
     from_email: Optional[str] = None
     sender_email: Optional[str] = None
     sender_identity_id: Optional[int] = None
@@ -1357,6 +1360,7 @@ class PayflowEmailPreferencePublic(BaseModel):
     collect_reasons: bool = False
     reason_options: List[PayflowEmailUnsubscribeReasonOption] = []
     last_unsubscribe: Optional[PayflowEmailUnsubscribePublicEvent] = None
+    last_resubscribe: Optional[PayflowEmailUnsubscribePublicEvent] = None
 
 
 class PayflowEmailUnsubscribeListItem(BaseModel):

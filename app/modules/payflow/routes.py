@@ -804,17 +804,19 @@ def get_account_email_unsubscribe(
     user: RequirePayflowProduct,
     db: DbSession,
 ):
-    """Latest email unsubscribe reasons for a case (if any)."""
+    """Latest email unsubscribe / resubscribe trail for a case (if any)."""
     from app.modules.payflow.services.email_preference_service import (
         PayflowEmailPreferenceService,
     )
 
     try:
+        summary = PayflowEmailPreferenceService(db).preference_summary_for_account(
+            user, account_id
+        )
         return {
             "account_id": account_id,
-            "last_unsubscribe": PayflowEmailPreferenceService(db).latest_for_account(
-                user, account_id
-            ),
+            "last_unsubscribe": summary.get("last_unsubscribe"),
+            "last_resubscribe": summary.get("last_resubscribe"),
         }
     except AppError as exc:
         raise _map_error(exc) from exc

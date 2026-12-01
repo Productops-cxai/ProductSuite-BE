@@ -215,6 +215,7 @@ def test_unsubscribe_is_not_undone_by_a_file_that_says_consent_yes(db_session):
 
 
 def test_file_can_still_withdraw_consent(db_session):
+    """CRM may withdraw when consent was never locked by a PayFlow resubscribe event."""
     client, account = _account(db_session)
     account.email_consent = True
     db_session.commit()

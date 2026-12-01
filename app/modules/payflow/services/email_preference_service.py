@@ -17,7 +17,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
@@ -35,6 +35,10 @@ from app.modules.payflow.services.access_context_service import AccessContextSer
 logger = logging.getLogger("app.comms.email_pref")
 
 _TOKEN_PREFIX = "ep1"
+
+ACTION_UNSUBSCRIBE = "unsubscribe"
+ACTION_RESUBSCRIBE = "resubscribe"
+_PAYFLOW_OPT_IN_SOURCES = frozenset({"preference_page", "staff"})
 
 # Catalog for the preference-page checklist (codes stored on the event).
 EMAIL_UNSUBSCRIBE_REASONS: list[dict[str, str]] = [
@@ -187,13 +191,51 @@ class PayflowEmailPreferenceService:
         """
         return self.client_has_unsubscribe_option(account)
 
-    def _latest_event(self, account_id: int) -> PayflowEmailUnsubscribeEventModel | None:
-        return (
+    @staticmethod
+    def _event_action(event: PayflowEmailUnsubscribeEventModel | None) -> str:
+        if event is None:
+            return ACTION_UNSUBSCRIBE
+        raw = (getattr(event, "action", None) or "").strip().lower()
+        return ACTION_RESUBSCRIBE if raw == ACTION_RESUBSCRIBE else ACTION_UNSUBSCRIBE
+
+    def _latest_event(
+        self,
+        account_id: int,
+        *,
+        action: str = ACTION_UNSUBSCRIBE,
+    ) -> PayflowEmailUnsubscribeEventModel | None:
+        q = self.db.query(PayflowEmailUnsubscribeEventModel).filter(
+            PayflowEmailUnsubscribeEventModel.account_id == account_id
+        )
+        if action == ACTION_RESUBSCRIBE:
+            q = q.filter(PayflowEmailUnsubscribeEventModel.action == ACTION_RESUBSCRIBE)
+        else:
+            # Legacy rows have null action and mean unsubscribe.
+            q = q.filter(
+                or_(
+                    PayflowEmailUnsubscribeEventModel.action.is_(None),
+                    PayflowEmailUnsubscribeEventModel.action == ACTION_UNSUBSCRIBE,
+                )
+            )
+        return q.order_by(PayflowEmailUnsubscribeEventModel.id.desc()).first()
+
+    def has_payflow_managed_opt_in(self, account_id: int) -> bool:
+        """True when the newest preference event is a PayFlow customer/staff resubscribe.
+
+        Used so a stale CRM ``email_consent=N`` file does not wipe a PayFlow resubscribe
+        the way a recorded unsubscribe is protected from a file saying Yes.
+        """
+        latest = (
             self.db.query(PayflowEmailUnsubscribeEventModel)
             .filter(PayflowEmailUnsubscribeEventModel.account_id == account_id)
             .order_by(PayflowEmailUnsubscribeEventModel.id.desc())
             .first()
         )
+        if latest is None:
+            return False
+        if self._event_action(latest) != ACTION_RESUBSCRIBE:
+            return False
+        return (latest.source or "").strip() in _PAYFLOW_OPT_IN_SOURCES
 
     def _latest_send_from(
         self, account_id: int
@@ -217,14 +259,20 @@ class PayflowEmailPreferenceService:
             return None
         codes = [str(c) for c in (event.reasons or []) if c]
         from_email = getattr(event, "from_email", None)
+        action = self._event_action(event)
+        stamp = event.created_at.isoformat() if event.created_at else None
         return {
             "id": event.id,
+            "action": action,
             "reasons": codes,
             "reason_labels": reason_labels(codes),
             "comment": event.comment,
             "source": event.source,
             "review_required": bool(getattr(event, "review_required", False)),
-            "unsubscribed_at": event.created_at.isoformat() if event.created_at else None,
+            # Keep unsubscribed_at for older clients; also expose occurred_at / resubscribed_at.
+            "unsubscribed_at": stamp if action == ACTION_UNSUBSCRIBE else None,
+            "resubscribed_at": stamp if action == ACTION_RESUBSCRIBE else None,
+            "occurred_at": stamp,
             "from_email": from_email,
             "sender_email": from_email,
             "sender_identity_id": getattr(event, "sender_identity_id", None),
@@ -238,7 +286,12 @@ class PayflowEmailPreferenceService:
     def _serialize_public(self, account: PayflowAccountModel) -> dict[str, Any]:
         consented = account.email_consent is not False
         collect = self.client_has_unsubscribe_option(account)
-        latest = self._latest_event(account.id) if not consented else None
+        latest_unsub = (
+            self._latest_event(account.id, action=ACTION_UNSUBSCRIBE) if not consented else None
+        )
+        latest_resub = (
+            self._latest_event(account.id, action=ACTION_RESUBSCRIBE) if consented else None
+        )
         return {
             "account_reference": account.account_reference or str(account.id),
             "brand_name": self._brand_name(account),
@@ -249,7 +302,8 @@ class PayflowEmailPreferenceService:
             "unsubscribe_option_enabled": collect,
             "collect_reasons": collect,
             "reason_options": list(EMAIL_UNSUBSCRIBE_REASONS) if collect else [],
-            "last_unsubscribe": self._serialize_event(latest),
+            "last_unsubscribe": self._serialize_event(latest_unsub),
+            "last_resubscribe": self._serialize_event(latest_resub),
         }
 
     def resolve_public(self, token: str) -> dict[str, Any]:
@@ -279,6 +333,7 @@ class PayflowEmailPreferenceService:
         reasons: list[str] | None,
         comment: str | None,
         source: str,
+        action: str = ACTION_UNSUBSCRIBE,
         from_email: str | None = None,
         sender_identity_id: int | None = None,
         communication_id: int | None = None,
@@ -286,7 +341,12 @@ class PayflowEmailPreferenceService:
         text = (comment or "").strip() or None
         if text and len(text) > 2000:
             raise ValidationAppError("Comment must be at most 2000 characters")
-        reason_list = list(reasons or [])
+        resolved_action = (
+            ACTION_RESUBSCRIBE
+            if (action or "").strip().lower() == ACTION_RESUBSCRIBE
+            else ACTION_UNSUBSCRIBE
+        )
+        reason_list = [] if resolved_action == ACTION_RESUBSCRIBE else list(reasons or [])
         resolved_from = (from_email or "").strip() or None
         resolved_identity = sender_identity_id
         resolved_comm = communication_id
@@ -295,10 +355,15 @@ class PayflowEmailPreferenceService:
         event = PayflowEmailUnsubscribeEventModel(
             account_id=account.id,
             client_id=account.client_id,
+            action=resolved_action,
             reasons=reason_list,
             comment=text,
             source=source,
-            review_required=self._review_required_for(reason_list),
+            review_required=(
+                False
+                if resolved_action == ACTION_RESUBSCRIBE
+                else self._review_required_for(reason_list)
+            ),
             account_reference=account.account_reference or str(account.id),
             customer_name=(account.customer_name or "").strip() or None,
             email_masked=_mask_email(account.email),
@@ -376,6 +441,33 @@ class PayflowEmailPreferenceService:
         if account.email_consent is not True:
             account.email_consent = True
             logger.info("email resubscribed account_id=%s", account.id)
+        # Always record an event so staff can prove the customer clicked Subscribe again.
+        pref_event = self._record_event(
+            account,
+            reasons=[],
+            comment=None,
+            source="preference_page",
+            action=ACTION_RESUBSCRIBE,
+        )
+        try:
+            from app.modules.payflow.services.engagement_service import (
+                safe_record_engagement_event,
+            )
+
+            safe_record_engagement_event(
+                self.db,
+                account_id=account.id,
+                client_id=account.client_id,
+                event_type="email_resubscribed",
+                source="resubscribe",
+                dedupe_key=f"resubscribe:email:account:{account.id}:pref:{pref_event.id}",
+                channel="Email",
+                detail={"preference_source": "preference_page"},
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "engagement email_resubscribed failed account_id=%s", account.id
+            )
         if commit:
             self.db.commit()
         else:
@@ -410,6 +502,7 @@ class PayflowEmailPreferenceService:
                 reasons=cleaned,
                 comment=comment,
                 source="staff",
+                action=ACTION_UNSUBSCRIBE,
             )
             try:
                 from app.modules.payflow.services.engagement_service import (
@@ -427,12 +520,46 @@ class PayflowEmailPreferenceService:
                     detail={
                         "preference_source": "staff",
                         "reasons": cleaned or None,
-                        "by_user_id": user.id,
+                        "by_user_id": str(user.id),
                     },
                 )
             except Exception:  # noqa: BLE001
                 logger.exception(
                     "engagement email_unsubscribed failed account_id=%s", account.id
+                )
+        elif email_consent is True and previous is not True:
+            text = (comment or "").strip() or None
+            if text and len(text) > 2000:
+                raise ValidationAppError("Comment must be at most 2000 characters")
+            pref_event = self._record_event(
+                account,
+                reasons=[],
+                comment=text,
+                source="staff",
+                action=ACTION_RESUBSCRIBE,
+            )
+            logger.info("email resubscribed account_id=%s source=staff", account.id)
+            try:
+                from app.modules.payflow.services.engagement_service import (
+                    safe_record_engagement_event,
+                )
+
+                safe_record_engagement_event(
+                    self.db,
+                    account_id=account.id,
+                    client_id=account.client_id,
+                    event_type="email_resubscribed",
+                    source="resubscribe",
+                    dedupe_key=f"resubscribe:email:account:{account.id}:pref:{pref_event.id}",
+                    channel="Email",
+                    detail={
+                        "preference_source": "staff",
+                        "by_user_id": str(user.id),
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "engagement email_resubscribed failed account_id=%s", account.id
                 )
         if commit:
             self.db.commit()
@@ -442,14 +569,27 @@ class PayflowEmailPreferenceService:
 
         return PayflowAccountService(self.db).get_account(user, account_id)
 
-    def latest_for_account(self, user: UserModel, account_id: int) -> dict[str, Any] | None:
+    def preference_summary_for_account(
+        self, user: UserModel, account_id: int
+    ) -> dict[str, Any]:
+        """Latest unsubscribe + resubscribe events for case detail."""
         account = self._load_account(account_id)
         if not self.access.is_operations_admin(user):
             if not self.access.can_see_client(user, account.client_id):
                 raise ForbiddenError("Account access denied")
             if not self.access.can(user, "view_communications", account.client_id):
                 raise ForbiddenError("View Communications permission required")
-        return self._serialize_event(self._latest_event(account_id))
+        return {
+            "last_unsubscribe": self._serialize_event(
+                self._latest_event(account_id, action=ACTION_UNSUBSCRIBE)
+            ),
+            "last_resubscribe": self._serialize_event(
+                self._latest_event(account_id, action=ACTION_RESUBSCRIBE)
+            ),
+        }
+
+    def latest_for_account(self, user: UserModel, account_id: int) -> dict[str, Any] | None:
+        return self.preference_summary_for_account(user, account_id)["last_unsubscribe"]
 
     def list_unsubscribes(
         self,
@@ -473,11 +613,17 @@ class PayflowEmailPreferenceService:
         limit = max(1, min(int(limit or 50), 200))
         offset = max(0, int(offset or 0))
 
-        # Latest event id per account.
+        # Latest unsubscribe event id per account (ignore resubscribe audit rows).
         latest_id = (
             self.db.query(
                 PayflowEmailUnsubscribeEventModel.account_id.label("account_id"),
                 func.max(PayflowEmailUnsubscribeEventModel.id).label("event_id"),
+            )
+            .filter(
+                or_(
+                    PayflowEmailUnsubscribeEventModel.action.is_(None),
+                    PayflowEmailUnsubscribeEventModel.action == ACTION_UNSUBSCRIBE,
+                )
             )
             .group_by(PayflowEmailUnsubscribeEventModel.account_id)
             .subquery()

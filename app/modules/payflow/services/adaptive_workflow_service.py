@@ -122,6 +122,7 @@ _ENGAGEMENT_STATE_BY_EVENT = {
     "payment_partial": "Paid part",
     "payment_completed": "Paid",
     "email_unsubscribed": "Unsubscribed",
+    "email_resubscribed": "Resubscribed",
     "sms_opted_out": "Unsubscribed",
     "email_bounced": "Unsubscribed",
 }
