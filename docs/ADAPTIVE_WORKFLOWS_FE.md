@@ -454,8 +454,8 @@ No body. Response: `{"run_id": 41, "job_id": 990, "scheduled_at": "..."}`.
 |---|---|
 | `email_delivered` / `sms_delivered` | "Email delivered" / "SMS delivered" |
 | `email_opened` | "Email opened" ("Opened (mail app)" when `detail.machine_open`) |
-| `email_clicked` | "Link clicked" |
-| `payment_link_clicked` | "Payment link clicked" |
+| `email_clicked` | "Link clicked" — when `detail.link_kind` is `unsubscribe` (or URL is email-preferences / unsubscribe), show **"Unsubscribe link clicked"** |
+| `payment_link_clicked` | "Payment link clicked" (`detail.link_kind` may be `payment`) |
 | `payment_page_opened` | "Payment page opened" |
 | `payment_started` | "Payment started" (`detail.option_type`: `pay_in_full`, `partial`, `payment_plan`) |
 | `payment_abandoned` | "Left the payment page" |

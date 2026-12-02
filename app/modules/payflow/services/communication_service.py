@@ -1597,7 +1597,19 @@ class PayflowCommunicationService:
         when = occurred_at or _utcnow()
         et = (event_type or "").lower().strip()
         payment_base = (settings.WORKFLOW_PAYMENT_LINK_BASE or "").rstrip("/")
+        # Classify by clicked URL only. Do NOT use row.payment_link — collection emails
+        # often include a pay CTA plus other links (e.g. unsubscribe / email-preferences);
+        # those must stay email_clicked, not payment_link_clicked.
+        url_l = (url or "").lower()
         is_payment_click = bool(url and payment_base and payment_base in url)
+        is_unsubscribe_click = bool(
+            url_l
+            and (
+                "email-preferences" in url_l
+                or "/unsubscribe" in url_l
+                or "list-unsubscribe" in url_l
+            )
+        )
         from_failover_applied = False
 
         # Always attach the communication's From so spam/unsub/failover can be audited.
@@ -1613,9 +1625,12 @@ class PayflowCommunicationService:
         # PayFlow app Click = record_portal_visit. Stripe = checkout/PI/refund only.
         event_label = et.replace("_", " ").title()
         event_type_stored = et
-        if et in {"click", "clicked"} and (is_payment_click or row.payment_link):
+        if et in {"click", "clicked"} and is_payment_click:
             event_label = "Email Link Clicked"
             event_type_stored = "email_link_clicked"
+        elif et in {"click", "clicked"} and is_unsubscribe_click:
+            event_label = "Unsubscribe Link Clicked"
+            event_type_stored = "email_unsubscribe_link_clicked"
 
         recorded = self._record_event_row(
             row,
@@ -1666,7 +1681,7 @@ class PayflowCommunicationService:
             # Portal visits still own incremental clicks_count; ESP clicks must not double-count it.
             if url:
                 row.last_clicked_url = url[:1024]
-            if is_payment_click or row.payment_link:
+            if is_payment_click:
                 self._advance_status(row, PayflowCommStatus.PAYMENT_LINK_CLICKED.value)
                 try:
                     from app.modules.payflow.services.payment_link_service import (
@@ -1677,7 +1692,7 @@ class PayflowCommunicationService:
                 except Exception:  # noqa: BLE001
                     logger.exception("payment link click record failed")
             else:
-                # Non-pay URL click in email — engagement via last_clicked_url for unique clicks.
+                # Non-pay URL click (unsubscribe, footer, etc.) — not a payment CTA.
                 self._advance_status(row, PayflowCommStatus.OPENED_READ.value)
         elif et in {"canceled", "cancelled"}:
             self._advance_status(row, PayflowCommStatus.CANCELLED.value)
@@ -1842,7 +1857,7 @@ class PayflowCommunicationService:
                 provider_event_type=et,
                 channel=row.channel,
                 is_payment_link_click=bool(
-                    et in {"click", "clicked"} and (is_payment_click or row.payment_link)
+                    et in {"click", "clicked"} and is_payment_click
                 ),
             )
             # Failover already recorded email_from_failover — do not also mark unsubscribed.
@@ -1876,6 +1891,11 @@ class PayflowCommunicationService:
                     detail["machine_open"] = True
                 if url:
                     detail["url"] = url[:1024]
+                if et in {"click", "clicked"}:
+                    if is_payment_click:
+                        detail["link_kind"] = "payment"
+                    elif is_unsubscribe_click:
+                        detail["link_kind"] = "unsubscribe"
                 if fail_detail:
                     detail["provider_error"] = fail_detail
                 if et:
