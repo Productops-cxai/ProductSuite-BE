@@ -343,7 +343,8 @@ class PayflowCommunicationService:
                 PayflowEmailPreferenceService,
             )
 
-            PayflowEmailPreferenceService(self.db)._record_event(
+            pref = PayflowEmailPreferenceService(self.db)
+            pref_event = pref._record_event(
                 account,
                 reasons=[],
                 comment=f"Provider event: {provider_event}",
@@ -352,6 +353,7 @@ class PayflowCommunicationService:
                 sender_identity_id=row.sender_identity_id,
                 communication_id=row.id,
             )
+            pref._notify_unsubscribed(account, pref_event)
         except Exception:  # noqa: BLE001
             logger.exception(
                 "failed to record provider unsubscribe event account_id=%s comm=%s",

@@ -274,6 +274,7 @@ class PayflowNotificationType(str, Enum):
     ADAPTIVE_DECISION_AWAITING = "adaptive_decision_awaiting"
     COMM_AWAITING_GOVERNANCE = "comm_awaiting_governance"
     COMM_SENT = "comm_sent"
+    EMAIL_UNSUBSCRIBED = "email_unsubscribed"
     INTEGRATION_CONNECTION_FAILED = "integration_connection_failed"
     SUPERVISOR_ASSIGNMENT = "supervisor_assignment"
     CLIENT_ACTIVATED = "client_activated"

@@ -356,6 +356,40 @@ class PayflowEmailPreferenceService:
         self.db.flush()
         return event
 
+    def _notify_unsubscribed(
+        self,
+        account: PayflowAccountModel,
+        event: PayflowEmailUnsubscribeEventModel,
+    ) -> None:
+        """Staff inbox alert for a new opt-out (never raises into preference paths)."""
+        if self._event_action(event) != ACTION_UNSUBSCRIBE:
+            return
+        try:
+            from app.modules.payflow.services.notification_service import (
+                PayflowNotificationService,
+            )
+
+            reasons = list(event.reasons or [])
+            PayflowNotificationService(self.db).notify_email_unsubscribed(
+                client_id=account.client_id,
+                account_id=account.id,
+                customer_name=account.customer_name or event.customer_name or "Customer",
+                account_reference=account.account_reference
+                or event.account_reference
+                or str(account.id),
+                event_id=event.id,
+                source=event.source,
+                reason_labels=[_REASON_LABELS.get(code, code) for code in reasons],
+                review_required=bool(event.review_required),
+                send_mail=False,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "email unsubscribe notify failed account_id=%s event_id=%s",
+                account.id,
+                getattr(event, "id", None),
+            )
+
     def unsubscribe_public(
         self,
         token: str,
@@ -408,6 +442,7 @@ class PayflowEmailPreferenceService:
             logger.exception(
                 "engagement email_unsubscribed failed account_id=%s", account.id
             )
+        self._notify_unsubscribed(account, pref_event)
         if commit:
             self.db.commit()
         else:
@@ -508,6 +543,7 @@ class PayflowEmailPreferenceService:
                 logger.exception(
                     "engagement email_unsubscribed failed account_id=%s", account.id
                 )
+            self._notify_unsubscribed(account, pref_event)
         elif email_consent is True and previous is not True:
             text = (comment or "").strip() or None
             if text and len(text) > 2000:
