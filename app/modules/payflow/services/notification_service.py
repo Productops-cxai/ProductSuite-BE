@@ -328,7 +328,9 @@ class PayflowNotificationService:
         communication_code: str | None,
         send_mail: bool = False,
     ) -> list[PayflowNotificationModel]:
-        """In-app: collection email/SMS reached (or was logged for) the customer."""
+        """In-app: SMS send only. Email-sent noise is disabled — use unsubscribe alerts instead."""
+        if (channel or "").strip().lower() == "email":
+            return []
         users = self.recipients_for_client(client_id)
         code = communication_code or (str(communication_id) if communication_id else "comm")
         return self.notify(
@@ -346,6 +348,46 @@ class PayflowNotificationService:
             entity_id=code,
             send_mail=send_mail,
             email_type="comm_sent",
+        )
+
+    def notify_email_unsubscribed(
+        self,
+        *,
+        client_id: int,
+        account_id: int,
+        customer_name: str,
+        account_reference: str,
+        event_id: int,
+        source: str | None = None,
+        reason_labels: list[str] | None = None,
+        review_required: bool = False,
+        send_mail: bool = False,
+    ) -> list[PayflowNotificationModel]:
+        """In-app when a customer (or staff/provider) opts out of collection email."""
+        users = self.recipients_for_client(client_id)
+        name = (customer_name or "").strip() or "Customer"
+        ref = (account_reference or "").strip() or str(account_id)
+        labels = [label for label in (reason_labels or []) if label]
+        reason_bit = "; ".join(labels) if labels else "No reason given"
+        source_bit = (source or "").strip() or "preference_page"
+        title = (
+            f"Email unsubscribe · needs review · {name}"
+            if review_required
+            else f"Email unsubscribe · {name}"
+        )
+        body = f"{ref} · {reason_bit} · {source_bit}"
+        return self.notify(
+            users=users,
+            notification_type=PayflowNotificationType.EMAIL_UNSUBSCRIBED.value,
+            title=title,
+            body=body[:500],
+            link=f"/payflow/cases/{account_id}",
+            client_id=client_id,
+            entity_type="email_unsubscribe",
+            entity_id=str(event_id),
+            send_mail=send_mail,
+            email_type="email_unsubscribed",
+            dedupe=True,
         )
 
     def notify_payment_received(
