@@ -285,9 +285,14 @@ Align with Lovable + BE (reasons/comment are **never** required).
 
 Customer resubscribe is **out of scope** on this page. Staff restore uses `POST /accounts/{id}/email-consent/update` with `email_consent: true`. Public `POST …/resubscribe` may remain unused by FE.
 
-### 2. Staff notifications bell (required awareness)
+### 2. Staff notifications bell (PAYFLOW-276 — FE awareness)
 
-BE creates in-app rows with `notification_type: "email_unsubscribed"` when someone opts out (preference page, one-click, staff mark, or provider global stop).
+**BE changes (already done — FE can rely on these):**
+
+1. **No more “Email sent” inbox noise** — collection/manual email sends no longer create `comm_sent` notifications (`notify_comm_sent` no-ops for Email). SMS `comm_sent` is unchanged.
+2. **Legacy “Email sent” hidden** — `GET /payflow/notifications` (list + `unread_count`) **excludes** historical rows whose type is `comm_sent` and title starts with `Email sent`. FE does **not** need to filter these client-side; the bell badge will drop them automatically.
+3. **Unsubscribe alerts** — BE creates in-app rows with `notification_type: "email_unsubscribed"` when someone opts out (preference page, one-click, staff mark, or provider global stop).
+4. **Click target** — `link` is `/payflow/cases/{account_id}` (opens that customer’s account). Counts toward unread; cleared by existing **Mark all read**.
 
 Example shape (same list API as today):
 
@@ -295,18 +300,21 @@ Example shape (same list API as today):
 {
   "notification_type": "email_unsubscribed",
   "title": "Email unsubscribe · Jane Doe",
-  "body": "ACC-123 · Too many emails / contacting too often · preference_page",
+  "body": "jane.doe@example.com · ACC-123",
   "link": "/payflow/cases/15"
 }
 ```
 
-When `review_required`, title includes `needs review` (e.g. `Email unsubscribe · needs review · Jane Doe`).
+- **Title:** `Email unsubscribe · [Customer name]` (when `review_required`, `Email unsubscribe · needs review · [Customer name]`).
+- **Body (second line):** customer email · account reference (same layout pattern as other inbox rows). Reasons/source stay on the Email Unsubscribes / case detail APIs — not on the bell body.
 
 | FE | Notes |
 |----|--------|
 | Render like any other notification (title, body, link) | No new endpoint |
 | Optional: icon / label map for `email_unsubscribed` | e.g. “Email unsubscribe” |
-| Do **not** expect new `comm_sent` rows for **Email** | BE no longer notifies collection email sends; SMS `comm_sent` may still appear |
+| Do **not** filter out “Email sent” on FE | BE already excludes them from list + unread |
+| Do **not** expect new `comm_sent` rows for **Email** | SMS `comm_sent` may still appear |
+| Navigate `link` to the case | Same as payment / other case-linked alerts |
 
 ### 3. Adaptive engagement / decision history labels (required)
 
@@ -360,7 +368,7 @@ Additive fields (ignore-safe if FE not ready yet):
 - One-click List-Unsubscribe hits the same public unsubscribe URL (form POST).
 - Sets `account.email_consent = false` / `true` and records `payflow_email_unsubscribe_events` with `action=unsubscribe` or `action=resubscribe` (plus engagement `email_unsubscribed` / `email_resubscribed`).
 - Classifies ESP link clicks by **URL** (not `payment_link` flag): pay URL → `payment_link_clicked`; unsubscribe / email-preferences → `email_clicked` + `detail.link_kind: "unsubscribe"`.
-- Staff inbox notification `email_unsubscribed` on opt-out. Collection **email sent** (`comm_sent` for Email) is **not** created.
+- Staff inbox notification `email_unsubscribed` on opt-out (title + email · account ref body; link to case). Collection **email sent** (`comm_sent` for Email) is **not** created; legacy “Email sent · …” rows are excluded from `GET /notifications` list and unread count.
 - Compliance category label **Unsubscribe Option** (was Consent & Opt-Out).
 - Action `Include Unsubscribe Option` is activatable (capability — does not block sends).
 
