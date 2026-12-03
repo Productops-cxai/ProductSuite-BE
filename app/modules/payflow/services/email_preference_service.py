@@ -378,6 +378,7 @@ class PayflowEmailPreferenceService:
                 or event.account_reference
                 or str(account.id),
                 event_id=event.id,
+                customer_email=account.email,
                 source=event.source,
                 reason_labels=[_REASON_LABELS.get(code, code) for code in reasons],
                 review_required=bool(event.review_required),

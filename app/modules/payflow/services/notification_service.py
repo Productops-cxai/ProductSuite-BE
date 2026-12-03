@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import and_, not_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import NotFoundError
@@ -358,24 +359,25 @@ class PayflowNotificationService:
         customer_name: str,
         account_reference: str,
         event_id: int,
-        source: str | None = None,
+        customer_email: str | None = None,
+        source: str | None = None,  # kept for callers; reasons/source live on unsubscribe APIs
         reason_labels: list[str] | None = None,
         review_required: bool = False,
         send_mail: bool = False,
     ) -> list[PayflowNotificationModel]:
         """In-app when a customer (or staff/provider) opts out of collection email."""
+        _ = (source, reason_labels)
         users = self.recipients_for_client(client_id)
         name = (customer_name or "").strip() or "Customer"
         ref = (account_reference or "").strip() or str(account_id)
-        labels = [label for label in (reason_labels or []) if label]
-        reason_bit = "; ".join(labels) if labels else "No reason given"
-        source_bit = (source or "").strip() or "preference_page"
+        email = (customer_email or "").strip() or "—"
         title = (
             f"Email unsubscribe · needs review · {name}"
             if review_required
             else f"Email unsubscribe · {name}"
         )
-        body = f"{ref} · {reason_bit} · {source_bit}"
+        # Same second-line layout as other inbox rows: primary contact · account ref.
+        body = f"{email} · {ref}"
         return self.notify(
             users=users,
             notification_type=PayflowNotificationType.EMAIL_UNSUBSCRIBED.value,
@@ -470,6 +472,15 @@ class PayflowNotificationService:
         return total
 
     # ------------------------------------------------------------------ inbox API
+    @staticmethod
+    def _is_legacy_email_sent_clause():
+        """Historical 'Email sent · …' rows (PAYFLOW-276); SMS comm_sent stays visible."""
+        return and_(
+            PayflowNotificationModel.notification_type
+            == PayflowNotificationType.COMM_SENT.value,
+            PayflowNotificationModel.title.ilike("Email sent%"),
+        )
+
     def list_for_user(self, user: UserModel, *, limit: int = 100) -> dict[str, Any]:
         self.access.require_membership(user)
         # Keep demo / existing awaiting items visible without reseed.
@@ -478,7 +489,8 @@ class PayflowNotificationService:
         self.sync_awaiting_comm_notifications()
 
         q = self.db.query(PayflowNotificationModel).filter(
-            PayflowNotificationModel.user_id == user.id
+            PayflowNotificationModel.user_id == user.id,
+            not_(self._is_legacy_email_sent_clause()),
         )
         unread = q.filter(PayflowNotificationModel.read_at.is_(None)).count()
         # Prefer unread first so the inbox badge matches what the dropdown shows.
