@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.infrastructure.database.models import (
     PayflowAccountModel,
-    PayflowClientModel,
     UserModel,
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
@@ -172,6 +171,8 @@ class PayflowAccountService:
             q = q.filter(PayflowAccountModel.client_id == client_id)
         if portfolio_id is not None:
             q = q.filter(PayflowAccountModel.portfolio_id == portfolio_id)
+        # Intake strip scope: access + client/portfolio, before status/search filters.
+        intake_scope_q = q
         if status:
             q = q.filter(PayflowAccountModel.collection_status == status)
         if workflow:
@@ -208,14 +209,22 @@ class PayflowAccountService:
 
         from app.modules.payflow.services.import_service import PayflowImportService
 
-        intake = PayflowImportService(self.db).latest_account_intake()
-        if client_id is not None:
-            scoped_count = sum(1 for r in rows if r.client_id == client_id)
-            intake = {
-                **intake,
-                "accounts_in_files": scoped_count,
-                "files": 1 if scoped_count else 0,
-            }
+        importer = PayflowImportService(self.db)
+        if allowed is None and client_id is None and portfolio_id is None:
+            # Operations admin, all clients: the latest file overall.
+            intake = importer.latest_account_intake()
+        else:
+            scope = intake_scope_q.with_entities(
+                PayflowAccountModel.client_id, PayflowAccountModel.last_crm_refresh_at
+            ).all()
+            if not self.access.is_operations_admin(user):
+                scope = [
+                    (cid, at)
+                    for cid, at in scope
+                    if self.access.can(user, "view_customer_accounts", cid)
+                    or self.access.can(user, "view_collection_cases", cid)
+                ]
+            intake = importer.latest_account_intake(scope=list(scope))
 
         return {
             "accounts": [self._serialize(r) for r in page_rows],
@@ -248,20 +257,4 @@ class PayflowAccountService:
             "latest_received_at": "—",
             "latest_assigned_at": "—",
             "accounts_in_files": 0,
-        }
-
-    def _intake_summary(self, client_ids: list[int], account_count: int) -> dict[str, Any]:
-        if not client_ids:
-            return self._empty_intake()
-        clients = (
-            self.db.query(PayflowClientModel)
-            .filter(PayflowClientModel.id.in_(client_ids))
-            .all()
-        )
-        # Illustrative intake strip — mirrors Lovable until real file ingest exists.
-        return {
-            "files": len(clients),
-            "latest_received_at": "12 Sep 2026, 06:15 ET",
-            "latest_assigned_at": "12 Sep 2026, 07:02 ET",
-            "accounts_in_files": account_count,
         }

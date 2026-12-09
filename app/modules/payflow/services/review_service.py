@@ -1412,6 +1412,7 @@ class PayflowReviewService:
         user: UserModel,
         *,
         client_id: int | None = None,
+        account_id: int | None = None,
         status: str | None = None,
         priority: str | None = None,
         reason: str | None = None,
@@ -1449,6 +1450,10 @@ class PayflowReviewService:
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowHumanReviewModel.client_id == client_id)
+        if account_id is not None:
+            # One case's reviews (case detail page). Client visibility above still applies,
+            # so another client's case simply returns nothing.
+            q = q.filter(PayflowHumanReviewModel.account_id == account_id)
 
         # Summary uses client-scoped visibility (not table filters), matching Lovable KPIs.
         summary_rows = self._filter_permission_rows(user, q.all())

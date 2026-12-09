@@ -1198,7 +1198,21 @@ class PayflowImportService:
             raise NotFoundError("Import not found")
         return self._serialize_run(row)
 
-    def latest_account_intake(self) -> dict[str, Any]:
+    def latest_account_intake(
+        self, scope: list[tuple[int, datetime | None]] | None = None
+    ) -> dict[str, Any]:
+        """Latest daily account file for the intake strip.
+
+        ``scope=None`` is the unscoped view (operations admin, no client filter):
+        the latest completed account import overall. Otherwise ``scope`` is the
+        ``(client_id, last_crm_refresh_at)`` of the accounts the caller may see, and
+        the answer comes only from those accounts: the import run that last
+        refreshed them, and how many of them it carried. Another client's file
+        never shows. (Import runs are not linked to clients; each account's
+        refresh time falls inside the run that wrote it.)
+        """
+        if scope is not None:
+            return self._scoped_account_intake(scope)
         row = (
             self.db.query(PayflowImportRunModel)
             .filter(
@@ -1221,6 +1235,46 @@ class PayflowImportService:
             "latest_assigned_at": _fmt_dt(row.completed_at or row.created_at),
             "accounts_in_files": row.created_count + row.updated_count + row.unchanged_count,
         }
+
+    def _scoped_account_intake(self, scope: list[tuple[int, datetime | None]]) -> dict[str, Any]:
+        empty = {
+            "files": 0,
+            "latest_received_at": "—",
+            "latest_assigned_at": "—",
+            "accounts_in_files": 0,
+        }
+
+        def aware(value: datetime | None) -> datetime | None:
+            if value is None:
+                return None
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+        refreshed = [aware(at) for _, at in scope if at is not None]
+        if not refreshed:
+            return empty
+        latest = max(refreshed)
+        runs = (
+            self.db.query(PayflowImportRunModel)
+            .filter(
+                PayflowImportRunModel.kind == "account",
+                PayflowImportRunModel.status.in_(("Completed", "Completed with Errors")),
+            )
+            .order_by(PayflowImportRunModel.created_at.desc())
+            .all()
+        )
+        for run in runs:
+            start = aware(run.created_at)
+            end = aware(run.completed_at) or latest
+            if start is None or not (start <= latest <= end):
+                continue
+            in_file = [at for at in refreshed if start <= at <= end]
+            return {
+                "files": 1,
+                "latest_received_at": _fmt_dt(run.created_at),
+                "latest_assigned_at": _fmt_dt(run.completed_at or run.created_at),
+                "accounts_in_files": len(in_file),
+            }
+        return empty
 
     def _load_account_rows(
         self, file_bytes: bytes, filename: str

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 from uuid import UUID
 
@@ -11,6 +11,7 @@ from app.core.exceptions import AppError, ForbiddenError, NotFoundError
 from app.infrastructure.database.models import PayflowUserClientAssignmentModel, UserModel
 from app.modules.payflow.deps import (
     PayflowAccessContext,
+    PayflowApproveHumanReviews,
     PayflowCreateClient,
     PayflowDeleteClient,
     PayflowDeleteRules,
@@ -21,6 +22,7 @@ from app.modules.payflow.deps import (
     PayflowManageIntegrations,
     PayflowManageUsers,
     PayflowManageWorkflows,
+    PayflowModifyGuideAi,
     PayflowOpsAdmin,
     PayflowViewImports,
     RequirePayflowProduct,
@@ -686,10 +688,15 @@ def delete_portfolio(
 def get_dashboard(
     user: RequirePayflowProduct,
     db: DbSession,
-    date_range: str = Query(default="today"),
+    date_range: str | None = Query(
+        default=None,
+        description="today (default) | yesterday | 7d | 30d | this_month | qtd | all | custom",
+    ),
     client_id: int | None = Query(default=None),
     channel: str | None = Query(default=None),
     workflow: str | None = Query(default=None),
+    date_from: date | None = Query(default=None, description="custom range start (YYYY-MM-DD)"),
+    date_to: date | None = Query(default=None, description="custom range end, inclusive (YYYY-MM-DD)"),
 ):
     try:
         return PayflowDashboardService(db).get_dashboard(
@@ -698,6 +705,8 @@ def get_dashboard(
             client_id=client_id,
             channel=channel,
             workflow=workflow,
+            date_from=date_from,
+            date_to=date_to,
         )
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -1087,6 +1096,7 @@ def list_reviews(
     user: RequirePayflowProduct,
     db: DbSession,
     client_id: int | None = Query(default=None),
+    account_id: int | None = Query(default=None, description="Only this case's reviews"),
     status_filter: str | None = Query(default=None, alias="status"),
     priority: str | None = Query(default=None),
     reason: str | None = Query(default=None),
@@ -1103,6 +1113,7 @@ def list_reviews(
         return PayflowReviewService(db).list_reviews(
             user,
             client_id=client_id,
+            account_id=account_id,
             status=status_filter,
             priority=priority,
             reason=reason,
@@ -2409,7 +2420,7 @@ def get_workflow_run_adaptive(run_id: int, user: RequirePayflowProduct, db: DbSe
     "/workflow-runs/{run_id}/reassess",
     response_model=PayflowWorkflowReassessResponse,
 )
-def reassess_workflow_run(run_id: int, user: PayflowManageWorkflows, db: DbSession):
+def reassess_workflow_run(run_id: int, user: PayflowModifyGuideAi, db: DbSession):
     """Manual 'Reassess plan' — records reassess_requested and queues the job."""
     from app.core.exceptions import ValidationAppError
     from app.infrastructure.database.models import PayflowWorkflowRunModel
@@ -2420,7 +2431,7 @@ def reassess_workflow_run(run_id: int, user: PayflowManageWorkflows, db: DbSessi
         run = db.get(PayflowWorkflowRunModel, run_id)
         if not run:
             raise NotFoundError("Workflow run not found")
-        if not access.can(user, "create_edit_workflows", int(run.client_id)):
+        if not access.can(user, "modify_guide_ai_recommendation", int(run.client_id)):
             raise ForbiddenError("Client access denied")
         job = AdaptiveWorkflowService(db).queue_manual_reassess(run_id)
         if not job:
@@ -2478,7 +2489,7 @@ def list_adaptive_decisions(
 def approve_adaptive_decision(
     decision_id: int,
     body: PayflowAdaptiveDecisionNoteRequest,
-    user: PayflowManageWorkflows,
+    user: PayflowApproveHumanReviews,
     db: DbSession,
 ):
     from app.infrastructure.database.models import (
@@ -2495,7 +2506,7 @@ def approve_adaptive_decision(
         if not run:
             raise NotFoundError("Workflow run not found")
         access = AccessContextService(db)
-        if not access.can(user, "create_edit_workflows", int(run.client_id)):
+        if not access.can(user, "approve_human_reviews", int(run.client_id)):
             raise ForbiddenError("Client access denied")
         return AdaptiveWorkflowService(db).approve_decision(
             decision_id,
@@ -2513,7 +2524,7 @@ def approve_adaptive_decision(
 def modify_adaptive_decision(
     decision_id: int,
     body: PayflowAdaptiveDecisionModifyRequest,
-    user: PayflowManageWorkflows,
+    user: PayflowModifyGuideAi,
     db: DbSession,
 ):
     from app.infrastructure.database.models import (
@@ -2530,7 +2541,11 @@ def modify_adaptive_decision(
         if not run:
             raise NotFoundError("Workflow run not found")
         access = AccessContextService(db)
-        if not access.can(user, "create_edit_workflows", int(run.client_id)):
+        client_id = int(run.client_id)
+        if not (
+            access.can(user, "approve_human_reviews", client_id)
+            and access.can(user, "modify_guide_ai_recommendation", client_id)
+        ):
             raise ForbiddenError("Client access denied")
         return AdaptiveWorkflowService(db).modify_decision(
             decision_id,
@@ -2553,7 +2568,7 @@ def modify_adaptive_decision(
 def reject_adaptive_decision(
     decision_id: int,
     body: PayflowAdaptiveDecisionNoteRequest,
-    user: PayflowManageWorkflows,
+    user: PayflowApproveHumanReviews,
     db: DbSession,
 ):
     from app.infrastructure.database.models import (
@@ -2570,7 +2585,7 @@ def reject_adaptive_decision(
         if not run:
             raise NotFoundError("Workflow run not found")
         access = AccessContextService(db)
-        if not access.can(user, "create_edit_workflows", int(run.client_id)):
+        if not access.can(user, "approve_human_reviews", int(run.client_id)):
             raise ForbiddenError("Client access denied")
         return AdaptiveWorkflowService(db).reject_decision(
             decision_id,

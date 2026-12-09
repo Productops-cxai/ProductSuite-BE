@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session, joinedload
+
+from app.core.exceptions import ValidationAppError
 
 from app.infrastructure.database.models import (
     PayflowAccountModel,
@@ -34,32 +36,6 @@ from app.shared.enums import (
     PayflowReviewPriority,
     PayflowReviewStatus,
 )
-
-DATE_BUCKETS = {
-    "today": {"Today"},
-    # Match _date_meta casing ("Last 7 Days") plus legacy lowercase variants.
-    "7d": {"Today", "Yesterday", "Last 7 Days", "Last 7 days"},
-    "30d": {
-        "Today",
-        "Yesterday",
-        "Last 7 Days",
-        "Last 7 days",
-        "Last 30 Days",
-        "Last 30 days",
-        "This Month",
-    },
-    "qtd": {
-        "Today",
-        "Yesterday",
-        "Last 7 Days",
-        "Last 7 days",
-        "Last 30 Days",
-        "Last 30 days",
-        "This Month",
-        "Quarter to date",
-        "Quarter To Date",
-    },
-}
 
 # Address / contact failures that never entered a successful send path.
 _INVALID_ADDRESS_RE = re.compile(
@@ -108,21 +84,69 @@ FUNNEL_STAGES: list[tuple[str, str, set[str]]] = [
 ]
 
 
-def _range_start(date_range: str) -> datetime | None:
-    """Lower bound for payment ledger / attempt filters (UTC)."""
+DATE_RANGES = ("today", "yesterday", "7d", "30d", "this_month", "qtd", "all", "custom")
+
+
+def _day_start(d: date) -> datetime:
+    return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+
+
+def _range_bounds(
+    date_range: str | None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> tuple[datetime | None, datetime | None]:
+    """[start, end) in UTC for the dashboard date filter. ``None`` means unbounded.
+
+    ``all`` is lifetime. ``custom`` uses ``date_from`` / ``date_to`` (both days
+    included); giving either date without a range also means custom.
+    """
+    key = (date_range or "").strip().lower()
+    if not key:
+        key = "custom" if (date_from or date_to) else "today"
+    if key not in DATE_RANGES:
+        raise ValidationAppError(
+            f"Unknown date_range '{date_range}'. Use one of: {', '.join(DATE_RANGES)}"
+        )
     now = datetime.now(timezone.utc)
-    key = (date_range or "today").lower()
+    today = _day_start(now.date())
     if key == "today":
-        return now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return today, None
+    if key == "yesterday":
+        return today - timedelta(days=1), today
     if key == "7d":
-        return now - timedelta(days=7)
+        return now - timedelta(days=7), None
     if key == "30d":
-        return now - timedelta(days=30)
+        return now - timedelta(days=30), None
+    if key == "this_month":
+        return today.replace(day=1), None
     if key == "qtd":
         # Calendar quarter start
         q_month = ((now.month - 1) // 3) * 3 + 1
-        return now.replace(month=q_month, day=1, hour=0, minute=0, second=0, microsecond=0)
-    return None
+        return today.replace(month=q_month, day=1), None
+    if key == "all":
+        return None, None
+    # custom
+    if not date_from and not date_to:
+        raise ValidationAppError("date_range=custom needs date_from and/or date_to")
+    if date_from and date_to and date_from > date_to:
+        raise ValidationAppError("date_from must be on or before date_to")
+    start = _day_start(date_from) if date_from else None
+    end = _day_start(date_to) + timedelta(days=1) if date_to else None
+    return start, end
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _in_range(dt: datetime | None, start: datetime | None, end: datetime | None) -> bool:
+    dt = _aware(dt)
+    if dt is None:
+        return start is None and end is None
+    return (start is None or dt >= start) and (end is None or dt < end)
 
 
 def _rel_time(dt: datetime | None) -> str:
@@ -164,7 +188,13 @@ class PayflowDashboardService:
         client_id: int | None = None,
         channel: str | None = None,
         workflow: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> dict[str, Any]:
+        # Validate the date filter first: a bad value is a 400, not a silent "today".
+        range_start, range_end = _range_bounds(date_range, date_from, date_to)
+        if not (date_range or "").strip():
+            date_range = "custom" if (date_from or date_to) else "today"
         allowed = self._visible_client_ids(user)
         if allowed is not None and not allowed:
             return self._empty(user)
@@ -220,13 +250,14 @@ class PayflowDashboardService:
         )
         integration_issues = int((integ.get("summary") or {}).get("attention") or 0)
 
-        date_set = DATE_BUCKETS.get(date_range) or DATE_BUCKETS["today"]
         # Apply date/channel/workflow only to metrics — catalogs stay full above.
+        # Date is the real send time (falls back to created). The stored
+        # ``date_bucket`` label is fixed at creation and goes stale, so it is not used.
         all_scoped_comms = comms_q.order_by(PayflowCommunicationModel.id.desc()).all()
         comms = [
             c
             for c in all_scoped_comms
-            if (c.date_bucket or "Today") in date_set
+            if _in_range(c.sent_at or c.created_at, range_start, range_end)
             and (not channel or c.channel == channel)
             and (not workflow or c.workflow_name == workflow)
         ]
@@ -276,7 +307,8 @@ class PayflowDashboardService:
         open_exceptions_count = open_exceptions_q.count()
 
         # ---- Payment ledger / attempts / plans (backend-confirmed wire-up) ----
-        since = _range_start(date_range)
+        # Truthy when the range is bounded (anything but "all"); lifetime figures otherwise.
+        since = range_start or range_end
         account_ids = [a.id for a in accounts]
         client_ids_scope = [c.id for c in clients]
 
@@ -296,13 +328,22 @@ class PayflowDashboardService:
             txns_q = txns_q.filter(PayflowPaymentTransactionModel.id == -1)
             plans_q = plans_q.filter(PayflowPaymentPlanModel.id == -1)
 
-        if since is not None:
-            attempts_q = attempts_q.filter(PayflowPaymentAttemptModel.created_at >= since)
+        if range_start is not None:
+            attempts_q = attempts_q.filter(PayflowPaymentAttemptModel.created_at >= range_start)
             txns_q = txns_q.filter(
-                (PayflowPaymentTransactionModel.completed_at >= since)
+                (PayflowPaymentTransactionModel.completed_at >= range_start)
                 | (
                     PayflowPaymentTransactionModel.completed_at.is_(None)
-                    & (PayflowPaymentTransactionModel.created_at >= since)
+                    & (PayflowPaymentTransactionModel.created_at >= range_start)
+                )
+            )
+        if range_end is not None:
+            attempts_q = attempts_q.filter(PayflowPaymentAttemptModel.created_at < range_end)
+            txns_q = txns_q.filter(
+                (PayflowPaymentTransactionModel.completed_at < range_end)
+                | (
+                    PayflowPaymentTransactionModel.completed_at.is_(None)
+                    & (PayflowPaymentTransactionModel.created_at < range_end)
                 )
             )
 
@@ -522,6 +563,8 @@ class PayflowDashboardService:
                 "client_id": client_id,
                 "channel": channel,
                 "workflow": workflow,
+                "date_from": date_from.isoformat() if date_from else None,
+                "date_to": date_to.isoformat() if date_to else None,
             },
             "clients": [
                 {"id": c.id, "name": c.name, "code": c.code, "status": c.status}
