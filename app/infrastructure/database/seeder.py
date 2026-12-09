@@ -239,7 +239,28 @@ _PAYFLOW_NAV: list[
                 False,
                 None,
                 "view_rules",
-            )
+            ),
+            (
+                "compliance_rules",
+                "Compliance Rules",
+                "/payflow/compliance-rules",
+                "shield",
+                2,
+                False,
+                None,
+                "view_rules",
+            ),
+            (
+                # Admin only (Lovable adminOnly); GET /payflow/compliance/audit is admin-only too.
+                "compliance_audit",
+                "Compliance Audit Log",
+                "/payflow/compliance-audit",
+                "history",
+                3,
+                False,
+                PayflowRoleCode.OPERATIONS_ADMIN.value,
+                None,
+            ),
         ],
     ),
     (

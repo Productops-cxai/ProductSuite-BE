@@ -1209,6 +1209,11 @@ class PayflowCommunicationItem(BaseModel):
     brand_name: Optional[str] = None
     sender_name: Optional[str] = None
     email_from: Optional[str] = None
+    # Send-time From actually used (does not follow later sender changes).
+    from_email: Optional[str] = None
+    from_name: Optional[str] = None
+    sender_identity_id: Optional[int] = None
+    from_failover: bool = False
     sms_sender_id: Optional[str] = None
     provider: Optional[str] = None
     provider_message_id: Optional[str] = None
@@ -1218,6 +1223,7 @@ class PayflowCommunicationItem(BaseModel):
     delivered_at: Optional[datetime] = None
     opens_count: int = 0
     clicks_count: int = 0
+    stripe_checkout_opens_count: int = 0
     first_opened_at: Optional[datetime] = None
     last_opened_at: Optional[datetime] = None
     first_clicked_at: Optional[datetime] = None

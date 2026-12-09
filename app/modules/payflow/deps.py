@@ -93,6 +93,15 @@ PayflowViewImports = Annotated[
 PayflowManageWorkflows = Annotated[
     UserModel, Depends(require_payflow_permission("create_edit_workflows"))
 ]
+# Adaptive case decisions follow Lovable's case panel, not workflow editing:
+# approve / reject = Approve Human Reviews; modify also needs Modify / Guide AI;
+# reassess plan = Modify / Guide AI. Client scope is checked again in the route.
+PayflowApproveHumanReviews = Annotated[
+    UserModel, Depends(require_payflow_permission("approve_human_reviews"))
+]
+PayflowModifyGuideAi = Annotated[
+    UserModel, Depends(require_payflow_permission("modify_guide_ai_recommendation"))
+]
 PayflowDeleteWorkflows = Annotated[
     UserModel, Depends(require_payflow_permission("delete_workflows"))
 ]

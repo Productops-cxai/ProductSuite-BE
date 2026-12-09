@@ -87,7 +87,9 @@ def test_too_long_subject_is_refused(client, admin_token, ai_workflow):  # noqa:
 
 
 def _account(**overrides):
+    # id: the worker looks up the client's own sender (SendGrid key, From identities) by it.
     client = SimpleNamespace(
+        id=1,
         client_type="first_party",
         email_from=None,
         sender_name=None,
