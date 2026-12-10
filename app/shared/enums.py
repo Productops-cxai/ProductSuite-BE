@@ -66,6 +66,17 @@ class PayflowDataSourceType(str, Enum):
     FILE = "file"
 
 
+class PayflowSourceSystem(str, Enum):
+    """Which upstream system a client's files come from (decides the import lane).
+
+    CRM: fixed global field catalog (crm_catalog.py). ACE: every client's file differs,
+    so it is read through that client's own mapping profile (not built yet).
+    """
+
+    CRM = "crm"
+    ACE = "ace"
+
+
 class PayflowConnectionStatus(str, Enum):
     NOT_CONNECTED = "not_connected"
     CONNECTING = "connecting"

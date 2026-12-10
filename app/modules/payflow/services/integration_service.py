@@ -10,6 +10,7 @@ from app.infrastructure.database.models import (
     PayflowClientModel,
     UserModel,
 )
+from app.modules.payflow.source_system import source_system_label
 from app.modules.payflow.services.access_context_service import AccessContextService
 from app.shared.enums import (
     PayflowConnectionStatus,
@@ -66,7 +67,8 @@ def _status_from_connection(connection: str | None) -> str:
 
 def _data_source_label(client: PayflowClientModel) -> str | None:
     if client.data_source_type == PayflowDataSourceType.CRM.value:
-        return (client.crm_system_name or "CRM").strip() or "CRM"
+        fallback = source_system_label(client.source_system)
+        return (client.crm_system_name or fallback).strip() or fallback
     if client.data_source_type == PayflowDataSourceType.FILE.value:
         return "Daily File"
     if client.data_source_type:

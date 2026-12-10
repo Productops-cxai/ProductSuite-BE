@@ -285,6 +285,10 @@ class PayflowClientModel(Base):
     data_source_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     connection_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     crm_system_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Upstream system of the client's files: crm | ace (PayflowSourceSystem).
+    source_system: Mapped[str] = mapped_column(
+        String(16), default="crm", nullable=False, index=True
+    )
     integration_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
     crm_client_number: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     contact_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -683,6 +687,10 @@ class PayflowImportRunModel(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    # Import lane the file went through: crm | ace (PayflowSourceSystem).
+    source_system: Mapped[str] = mapped_column(
+        String(16), default="crm", nullable=False, index=True
+    )
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     stored_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     uploaded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -717,6 +725,10 @@ class PayflowImportJobModel(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     # account_validate | account_upload | client_validate | client_upload
     job_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # Import lane: crm | ace (PayflowSourceSystem).
+    source_system: Mapped[str] = mapped_column(
+        String(16), default="crm", nullable=False, index=True
+    )
     # queued | running | completed | failed
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True, default="queued")
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)

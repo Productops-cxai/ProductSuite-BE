@@ -43,6 +43,7 @@ class ImportJobService:
         file_bytes: bytes,
         filename: str,
         user: UserModel | None,
+        source_system: str = "crm",
     ) -> PayflowImportJobModel:
         _JOB_UPLOADS.mkdir(parents=True, exist_ok=True)
         safe_name = Path(filename or "upload.xlsx").name
@@ -55,6 +56,7 @@ class ImportJobService:
 
         job = PayflowImportJobModel(
             job_type=job_type,
+            source_system=source_system or "crm",
             status="queued",
             file_name=safe_name,
             stored_path=stored_path,
@@ -84,6 +86,7 @@ class ImportJobService:
         return {
             "id": job.id,
             "job_type": job.job_type,
+            "source_system": job.source_system or "crm",
             "status": job.status,
             "file_name": job.file_name,
             "processed_count": job.processed_count or 0,
@@ -132,7 +135,7 @@ def run_import_job(job_id: int) -> None:
         if job_type == "account_validate":
             from app.modules.payflow.services.import_service import PayflowImportService
 
-            result = PayflowImportService(db).validate_account_file(
+            result = PayflowImportService(db, source_system=job.source_system).validate_account_file(
                 data, job.file_name, progress_cb=progress_cb
             )
         elif job_type == "account_upload":
@@ -140,7 +143,7 @@ def run_import_job(job_id: int) -> None:
 
             if not user:
                 raise RuntimeError("Import user is required for account upload")
-            result, ai_job_ids = PayflowImportService(db).process_account_file(
+            result, ai_job_ids = PayflowImportService(db, source_system=job.source_system).process_account_file(
                 user, data, job.file_name, progress_cb=progress_cb, job_id=job.id
             )
         elif job_type == "client_validate":

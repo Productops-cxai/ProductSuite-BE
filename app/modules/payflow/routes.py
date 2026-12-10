@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 
 from app.core.config import settings
@@ -118,6 +118,7 @@ from app.modules.payflow.schemas import (
     PayflowWorkflowWorkerLogsResponse,
 )
 from app.modules.platform.schemas import DeletionLogResponse
+from app.modules.payflow.source_system import require_crm_lane
 from app.modules.payflow.service import PayflowUserService
 from app.modules.payflow.services.access_context_service import AccessContextService
 from app.modules.payflow.services.account_service import PayflowAccountService
@@ -162,6 +163,14 @@ def _map_error(exc: AppError) -> HTTPException:
         "service_unavailable": status.HTTP_502_BAD_GATEWAY,
     }
     return HTTPException(status_code=code_map.get(exc.code, 400), detail=exc.message)
+
+
+def _crm_lane(source_system: str | None) -> str:
+    """Uploads: CRM keeps today's flow; ACE (per-client mapping) is not built yet."""
+    try:
+        return require_crm_lane(source_system)
+    except AppError as exc:
+        raise _map_error(exc) from exc
 
 
 _CLIENT_AI_FIELDS = frozenset({"ai_mode"})
@@ -353,9 +362,15 @@ def delete_role(
 
 
 @router.get("/clients/mapping-catalog")
-def get_mapping_catalog(user: RequirePayflowProduct, db: DbSession):
+def get_mapping_catalog(
+    user: RequirePayflowProduct,
+    db: DbSession,
+    source: str | None = Query(default=None),
+):
     # Read-only catalog — available to any PayFlow user (supervisor config view).
+    # The global catalog is CRM's; ACE mapping is per client (next phase).
     _ = user
+    _crm_lane(source)
     return PayflowClientService(db).mapping_catalog()
 
 
@@ -376,7 +391,9 @@ async def bulk_validate_clients(
     _: PayflowImportClients,
     db: DbSession,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".xlsm", ".csv")):
         raise HTTPException(status_code=400, detail="Upload an .xlsx or .csv file")
@@ -390,7 +407,9 @@ async def bulk_validate_clients_start(
     db: DbSession,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     """Async validate — poll GET /payflow/import-jobs/{id}. Sync /bulk-validate unchanged."""
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".xlsm", ".csv")):
@@ -398,6 +417,7 @@ async def bulk_validate_clients_start(
     data = await file.read()
     job = ImportJobService(db).create_job(
         job_type="client_validate",
+        source_system=lane,
         file_bytes=data,
         filename=file.filename or "upload.xlsx",
         user=user,
@@ -412,7 +432,9 @@ async def bulk_upload_clients(
     user: PayflowImportClients,
     db: DbSession,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".xlsm", ".csv")):
         raise HTTPException(status_code=400, detail="Upload an .xlsx or .csv file")
@@ -431,7 +453,9 @@ async def bulk_upload_clients_start(
     db: DbSession,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     """Async upload — poll GET /payflow/import-jobs/{id}. Sync /bulk-upload unchanged."""
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".xlsm", ".csv")):
@@ -439,6 +463,7 @@ async def bulk_upload_clients_start(
     data = await file.read()
     job = ImportJobService(db).create_job(
         job_type="client_upload",
+        source_system=lane,
         file_bytes=data,
         filename=file.filename or "upload.xlsx",
         user=user,
@@ -458,6 +483,7 @@ def list_clients(
     business_domain: str | None = Query(default=None),
     ai_mode: str | None = Query(default=None),
     supervisor_user_id: str | None = Query(default=None),
+    source_system: str | None = Query(default=None, alias="source"),
 ):
     try:
         access = AccessContextService(db)
@@ -477,6 +503,7 @@ def list_clients(
             ai_mode=ai_mode,
             supervisor_user_id=supervisor_user_id,
             client_ids=allowed_ids,
+            source_system=source_system,
         )
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -938,11 +965,15 @@ async def validate_account_import(
     _: PayflowImportAccounts,
     db: DbSession,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm", ".csv")):
         raise HTTPException(status_code=400, detail="Upload an .xlsx or .csv file")
     data = await file.read()
-    return PayflowImportService(db).validate_account_file(data, file.filename or "upload.xlsx")
+    return PayflowImportService(db, source_system=lane).validate_account_file(
+        data, file.filename or "upload.xlsx"
+    )
 
 
 @router.post("/imports/accounts/validate/start", response_model=PayflowImportJobItem)
@@ -951,13 +982,16 @@ async def validate_account_import_start(
     db: DbSession,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     """Async validate — poll GET /payflow/import-jobs/{id}. Sync validate unchanged."""
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm", ".csv")):
         raise HTTPException(status_code=400, detail="Upload an .xlsx or .csv file")
     data = await file.read()
     job = ImportJobService(db).create_job(
         job_type="account_validate",
+        source_system=lane,
         file_bytes=data,
         filename=file.filename or "upload.xlsx",
         user=user,
@@ -973,13 +1007,15 @@ async def upload_account_import(
     db: DbSession,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".xlsm", ".csv")):
         raise HTTPException(status_code=400, detail="Upload an .xlsx or .csv file")
     data = await file.read()
     try:
-        result, job_ids = PayflowImportService(db).process_account_file(
+        result, job_ids = PayflowImportService(db, source_system=lane).process_account_file(
             admin, data, file.filename or "upload.xlsx"
         )
         schedule_ai_suggest_jobs(background_tasks, job_ids)
@@ -994,7 +1030,9 @@ async def upload_account_import_start(
     db: DbSession,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    source_system: str | None = Form(default=None),
 ):
+    lane = _crm_lane(source_system)
     """Async upload — poll GET /payflow/import-jobs/{id}. Sync upload unchanged."""
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".xlsm", ".csv")):
@@ -1002,6 +1040,7 @@ async def upload_account_import_start(
     data = await file.read()
     job = ImportJobService(db).create_job(
         job_type="account_upload",
+        source_system=lane,
         file_bytes=data,
         filename=file.filename or "upload.xlsx",
         user=admin,
@@ -1030,10 +1069,16 @@ def list_imports(
     user: PayflowViewImports,
     db: DbSession,
     type_filter: str | None = Query(default=None, alias="type"),
+    source_system: str | None = Query(default=None, alias="source"),
 ):
-    return PayflowImportService(db).list_imports(
-        kind=type_filter, owner_id=_import_owner_filter(db, user)
-    )
+    try:
+        return PayflowImportService(db).list_imports(
+            kind=type_filter,
+            owner_id=_import_owner_filter(db, user),
+            source_system=source_system,
+        )
+    except AppError as exc:
+        raise _map_error(exc) from exc
 
 
 @router.get("/imports/{import_id}", response_model=PayflowImportRunItem)

@@ -39,6 +39,7 @@ from app.infrastructure.database.models import (
 )
 from app.shared.postal import is_valid_postal_code, normalize_postal_code, postal_code_hint
 from app.shared.deletion import record_deletion, snapshot_model
+from app.modules.payflow.source_system import parse_source_system, source_system_label
 from app.modules.payflow.crm_catalog import (
     ACCOUNT_IMPORT_CURRENCIES,
     BULK_UPLOAD_HEADERS,
@@ -66,6 +67,7 @@ from app.shared.enums import (
     PayflowRoleScope,
     PayflowRuleStatus,
     PayflowRuleType,
+    PayflowSourceSystem,
 )
 
 
@@ -436,8 +438,13 @@ class PayflowClientService:
         ai_mode: str | None = None,
         supervisor_user_id: str | None = None,
         client_ids: list[int] | None = None,
+        source_system: str | None = None,
     ) -> dict:
         q = self.db.query(PayflowClientModel)
+        if source_system:
+            q = q.filter(
+                PayflowClientModel.source_system == parse_source_system(source_system)
+            )
         if client_ids is not None:
             if not client_ids:
                 return {"clients": []}
@@ -523,6 +530,7 @@ class PayflowClientService:
         client = self._resolve_client_for_upsert(crm_number=crm_number, code=code)
         type_parser = _parse_client_type_soft if soft_client_type else _parse_client_type
         ds = self._normalize_data_source(payload.get("data_source_type"), allow_none=True)
+        source_system = parse_source_system(payload.get("source_system"))
 
         if client is None:
             self._assert_unique_code(code)
@@ -548,6 +556,7 @@ class PayflowClientService:
                 business_domain=_parse_domain(payload.get("business_domain")),
                 ai_mode=_parse_ai_mode(payload.get("ai_mode")),
                 data_source_type=ds or PayflowDataSourceType.FILE.value,
+                source_system=source_system or PayflowSourceSystem.CRM.value,
                 connection_status=(
                     PayflowConnectionStatus.CONNECTED.value
                     if (ds or PayflowDataSourceType.FILE.value)
@@ -572,7 +581,10 @@ class PayflowClientService:
             self._apply_primary_fields(client, payload, create=True)
             self.db.add(client)
             self.db.flush()
-            if ds == PayflowDataSourceType.CRM.value or ds is None:
+            # CRM catalog rows only fit CRM clients; ACE gets its own per-client profile.
+            if client.source_system == PayflowSourceSystem.CRM.value and (
+                ds == PayflowDataSourceType.CRM.value or ds is None
+            ):
                 self._seed_default_mappings(client)
             action = "created"
         else:
@@ -601,6 +613,8 @@ class PayflowClientService:
                 client.ai_mode = _parse_ai_mode(payload.get("ai_mode"))
             if "data_source_type" in payload:
                 self._set_data_source(client, ds)
+            if source_system:
+                client.source_system = source_system
             if payload.get("brand_name") is not None or payload.get("short_name"):
                 client.brand_name = (
                     (payload.get("brand_name") or "").strip()
@@ -610,6 +624,7 @@ class PayflowClientService:
             self._apply_primary_fields(client, payload, create=False)
             if (
                 client.data_source_type == PayflowDataSourceType.CRM.value
+                and client.source_system == PayflowSourceSystem.CRM.value
                 and not (client.field_mappings or [])
             ):
                 self._seed_default_mappings(client)
@@ -695,6 +710,11 @@ class PayflowClientService:
         if "data_source_type" in payload:
             ds = self._normalize_data_source(payload["data_source_type"], allow_none=True)
             self._set_data_source(client, ds)
+
+        if payload.get("source_system") is not None:
+            client.source_system = parse_source_system(
+                payload["source_system"], default=client.source_system
+            )
 
         if "connection_status" in payload and payload["connection_status"] is not None:
             if client.data_source_type == PayflowDataSourceType.FILE.value:
@@ -3655,6 +3675,8 @@ class PayflowClientService:
             "ai_mode": client.ai_mode,
             "ai_mode_label": _AI_MODE_LABELS.get(client.ai_mode or "", client.ai_mode),
             "data_source_type": client.data_source_type,
+            "source_system": client.source_system or PayflowSourceSystem.CRM.value,
+            "source_system_label": source_system_label(client.source_system),
             "connection_status": client.connection_status,
             "connection_status_label": _CONNECTION_LABELS.get(
                 client.connection_status or "", client.connection_status
