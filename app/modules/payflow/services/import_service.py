@@ -26,13 +26,17 @@ from app.infrastructure.database.models import (
     UserModel,
 )
 from app.modules.payflow.services.import_progress import tick_progress
+from app.modules.payflow.source_system import parse_source_system
+from app.modules.payflow.services.import_adapters import (
+    CrmAccountAdapter,
+    account_adapter_for,
+    slug_account_header,
+)
 from app.modules.payflow.crm_catalog import (
     ACCOUNT_CRM_DEFAULT_COUNTRY,
     ACCOUNT_CRM_DEFAULT_CURRENCY,
     ACCOUNT_CRM_DEFAULT_PRODUCT,
-    ACCOUNT_CRM_RESOLVABLE_REQUIRED,
     ACCOUNT_CRM_STATUSES,
-    ACCOUNT_HEADER_ALIASES,
     ACCOUNT_IMPORT_CURRENCIES,
     ACCOUNT_IMPORT_HEADERS,
     ACCOUNT_IMPORT_LANGUAGES,
@@ -790,8 +794,11 @@ for _i, _row in enumerate(SAMPLE_ACCOUNT_ROWS):
 
 
 class PayflowImportService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, *, source_system: str | None = None):
         self.db = db
+        # Header mapping lane: CRM (global catalog). ACE (per-client profile) raises
+        # until it is built, so an ACE file never runs through CRM rules by accident.
+        self.adapter = account_adapter_for(source_system)
 
     def template_bytes(self, *, include_samples: bool = True) -> bytes:
         wb = Workbook()
@@ -988,6 +995,7 @@ class PayflowImportService:
 
         run = PayflowImportRunModel(
             kind="account",
+            source_system=self.adapter.source_system,
             file_name=safe_name,
             stored_path=str(stored.relative_to(_BE_ROOT)).replace("\\", "/"),
             uploaded_by_user_id=user.id,
@@ -1178,10 +1186,20 @@ class PayflowImportService:
                 "Not authorized — you cannot import accounts for this client."
             )
 
-    def list_imports(self, kind: str | None = None, *, owner_id: Any = None) -> dict[str, Any]:
+    def list_imports(
+        self,
+        kind: str | None = None,
+        *,
+        owner_id: Any = None,
+        source_system: str | None = None,
+    ) -> dict[str, Any]:
         q = self.db.query(PayflowImportRunModel).options(joinedload(PayflowImportRunModel.errors))
         if kind:
             q = q.filter(PayflowImportRunModel.kind == kind)
+        if source_system:
+            q = q.filter(
+                PayflowImportRunModel.source_system == parse_source_system(source_system)
+            )
         if owner_id is not None:
             q = q.filter(PayflowImportRunModel.uploaded_by_user_id == owner_id)
         rows = q.order_by(PayflowImportRunModel.created_at.desc()).all()
@@ -1286,58 +1304,16 @@ class PayflowImportService:
 
     @staticmethod
     def _slug_account_header(raw: str) -> str:
-        """Title-Case / spaced CRM headers → snake_case (Account Number → account_number)."""
-        key = (raw or "").strip().lower()
-        key = key.replace("/", " ").replace("\\", " ")
-        key = re.sub(r"[#]+", "", key)
-        key = re.sub(r"[^a-z0-9]+", "_", key)
-        return re.sub(r"_+", "_", key).strip("_")
+        return slug_account_header(raw)
 
     def _normalize_account_headers(self, headers: list[str]) -> list[str]:
-        """Map CRM dump headers onto PayFlow names; first occurrence wins.
-
-        Accepts snake_case dumps and Canaccede-style Title Case labels
-        (e.g. Client Number, Outstanding Balance) without touching client import.
-
-        Note: Canaccede Accounts "Client Number" often holds PayFlow client_code
-        values (e.g. PAYP3P), not formal CRM numbers — resolution prefers code.
-        """
-        normalized: list[str] = []
-        seen: set[str] = set()
-        for raw in headers:
-            key = (raw or "").strip().lower()
-            slug = self._slug_account_header(raw)
-            canon = (
-                ACCOUNT_HEADER_ALIASES.get(key)
-                or ACCOUNT_HEADER_ALIASES.get(slug)
-                or slug
-                or key
-            )
-            if canon in seen:
-                # Keep a unique placeholder so column indices stay aligned.
-                placeholder = f"__dup_{len(normalized)}_{slug or key}"
-                normalized.append(placeholder)
-                continue
-            seen.add(canon)
-            normalized.append(canon)
-        return normalized
+        """CRM header mapping now lives in CrmAccountAdapter (import_adapters.py)."""
+        return CrmAccountAdapter().normalize_headers(headers)
 
     def _finalize_account_headers(
         self, headers: list[str], data_rows: list[tuple[Any, ...]]
     ) -> tuple[dict[str, int], list[tuple[Any, ...]]]:
-        headers = self._normalize_account_headers(headers)
-        required = list(ACCOUNT_IMPORT_REQUIRED)
-        # Debtor dump style: client_number / Client Number resolves via client_code
-        # (preferred) or CRM number; other fields may default.
-        if "client_number" in headers:
-            required = [h for h in required if h not in ACCOUNT_CRM_RESOLVABLE_REQUIRED]
-        missing = [h for h in required if h not in headers]
-        if missing:
-            raise ValidationAppError(f"Missing required column(s): {', '.join(missing)}")
-        idx = {h: i for i, h in enumerate(headers)}
-        if not data_rows:
-            raise ValidationAppError("No account rows were found.")
-        return idx, data_rows
+        return self.adapter.finalize_headers(headers, data_rows)
 
     def _build_client_lookups(self) -> dict[str, Any]:
         clients = list(self.db.query(PayflowClientModel).all())
@@ -2222,6 +2198,7 @@ class PayflowImportService:
         return {
             "id": run.id,
             "kind": run.kind,
+            "source_system": run.source_system or "crm",
             "file_name": run.file_name,
             "date_time": _fmt_dt(run.created_at),
             "uploaded_by": run.uploaded_by_name,

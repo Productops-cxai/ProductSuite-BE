@@ -126,6 +126,9 @@ def _add_missing_columns(engine: Engine) -> None:
                         default_sql = " DEFAULT ''"
                     elif column.name == "source":
                         default_sql = " DEFAULT 'Human Created'"
+                    elif column.name == "source_system":
+                        # Every client / import before ACE came from the CRM.
+                        default_sql = " DEFAULT 'crm'"
                     elif column.name == "auto_charge_enabled":
                         # Payment plans: new column defaults on for additive sync.
                         default_sql = (

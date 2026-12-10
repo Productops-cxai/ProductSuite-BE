@@ -118,6 +118,9 @@ class PayflowClientItem(BaseModel):
     ai_mode: Optional[str] = None
     ai_mode_label: Optional[str] = None
     data_source_type: Optional[str] = None
+    # Upstream system of the client's files (import lane): crm | ace.
+    source_system: Optional[str] = "crm"
+    source_system_label: Optional[str] = "CRM"
     connection_status: Optional[str] = None
     connection_status_label: Optional[str] = None
     supervisors: List[dict] = Field(default_factory=list)
@@ -144,6 +147,7 @@ class CreatePayflowClientRequest(BaseModel):
     industry: Optional[str] = None
     ai_mode: Optional[str] = "Supervised AI"
     data_source_type: Optional[str] = None
+    source_system: Optional[str] = None  # crm (default) | ace
     crm_client_number: Optional[str] = None
     contact_name: Optional[str] = None
     contact_title: Optional[str] = None
@@ -183,6 +187,7 @@ class UpdatePayflowClientRequest(BaseModel):
     category: Optional[str] = None
     ai_mode: Optional[str] = None
     data_source_type: Optional[str] = None
+    source_system: Optional[str] = None  # crm | ace
     connection_status: Optional[str] = None
     crm_system_name: Optional[str] = None
     integration_ref: Optional[str] = None
@@ -1699,6 +1704,7 @@ class PayflowImportCounts(BaseModel):
 class PayflowImportRunItem(BaseModel):
     id: int
     kind: str
+    source_system: str = "crm"
     file_name: str
     date_time: str
     uploaded_by: str
@@ -1710,6 +1716,7 @@ class PayflowImportRunItem(BaseModel):
 class PayflowImportJobItem(BaseModel):
     id: int
     job_type: str
+    source_system: str = "crm"
     status: str
     file_name: str
     processed_count: int = 0
