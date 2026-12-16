@@ -984,6 +984,13 @@ class PayflowStrategyService:
         if not self.access.can(user, "view_workflows", client_id):
             raise ForbiddenError("View Workflows permission required")
 
+    def _assert_in_scope(self, user: UserModel, row: PayflowStrategyModel) -> None:
+        """A workflow of another portfolio does not exist for this user; a client-wide one does."""
+        if row.portfolio_id is not None and not self.access.portfolio_scope(user).allows(
+            row.client_id, row.portfolio_id
+        ):
+            raise NotFoundError("Strategy not found")
+
     def _assert_manage(self, user: UserModel, client_id: int) -> None:
         self._assert_view(user, client_id)
         if self.access.is_operations_admin(user):
@@ -1220,7 +1227,14 @@ class PayflowStrategyService:
         if allowed is not None:
             if not allowed:
                 return self._empty()
-            q = q.filter(PayflowStrategyModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowStrategyModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).clause(
+                    PayflowStrategyModel.client_id,
+                    PayflowStrategyModel.portfolio_id,
+                    null_visible=True,
+                ),
+            )
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowStrategyModel.client_id == client_id)
@@ -1264,6 +1278,7 @@ class PayflowStrategyService:
     def get_strategy(self, user: UserModel, strategy_id: int) -> dict[str, Any]:
         row = self._get_row(strategy_id)
         self._assert_view(user, row.client_id)
+        self._assert_in_scope(user, row)
         return self._serialize(row)
 
     def create_strategy(

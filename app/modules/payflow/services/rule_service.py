@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_, true
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationAppError
@@ -141,6 +141,18 @@ class PayflowRuleService:
             return None
         ctx = self.access.build_context(user)
         return list(ctx.get("client_ids") or [])
+
+    def _own_reviews(self, user: UserModel):
+        """Reviews of the clients and portfolios this user may see (a system rule has many)."""
+        allowed = self._visible_client_ids(user)
+        if allowed is None:
+            return true()
+        return and_(
+            PayflowHumanReviewModel.client_id.in_(allowed),
+            self.access.portfolio_scope(user).account_clause(
+                PayflowHumanReviewModel.client_id, PayflowHumanReviewModel.account_id
+            ),
+        )
 
     def can_create_for_client(self, user: UserModel, client_id: int) -> bool:
         if self.access.is_operations_admin(user):
@@ -345,7 +357,7 @@ class PayflowRuleService:
                 joinedload(PayflowHumanReviewModel.account),
                 joinedload(PayflowHumanReviewModel.client),
             )
-            .filter(PayflowHumanReviewModel.rule_id == row.id)
+            .filter(PayflowHumanReviewModel.rule_id == row.id, self._own_reviews(user))
             .order_by(PayflowHumanReviewModel.created_at.desc())
             .limit(10)
             .all()

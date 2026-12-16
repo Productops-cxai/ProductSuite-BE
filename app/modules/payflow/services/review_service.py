@@ -1446,7 +1446,12 @@ class PayflowReviewService:
                 return self._empty_list(
                     page=page, page_size=page_size, sort_by=sort_by, sort_dir=sort_dir
                 )
-            q = q.filter(PayflowHumanReviewModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowHumanReviewModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).account_clause(
+                    PayflowHumanReviewModel.client_id, PayflowHumanReviewModel.account_id
+                ),
+            )
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowHumanReviewModel.client_id == client_id)
@@ -1526,6 +1531,7 @@ class PayflowReviewService:
             user, "view_human_reviews", row.client_id
         ):
             raise ForbiddenError("Review access denied")
+        self.access.assert_record_in_scope(user, row.client_id, row.account_id, "Review not found")
         return self._serialize(row, user, include_detail=True)
 
     # ------------------------------------------------------------------ decisions

@@ -144,6 +144,17 @@ class AccessContextService:
         if not self.portfolio_scope(user).allows(account.client_id, account.portfolio_id):
             raise NotFoundError("Account not found")
 
+    def assert_record_in_scope(
+        self, user: UserModel, client_id: int | None, account_id: int | None, message: str
+    ) -> None:
+        """Same for a record of an account. A record without an account is client-wide."""
+        scope = self.portfolio_scope(user)
+        if account_id is None or not scope.is_restricted(client_id):
+            return
+        account = self.db.get(PayflowAccountModel, account_id)
+        if not account or not scope.allows(account.client_id, account.portfolio_id):
+            raise NotFoundError(message)
+
     def assert_client_wide(self, user: UserModel, client_id: int) -> None:
         """Changes that touch the whole client are not for users limited to some portfolios."""
         if self.portfolio_scope(user).is_restricted(client_id):

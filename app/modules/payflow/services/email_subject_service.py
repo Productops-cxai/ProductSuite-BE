@@ -32,6 +32,7 @@ from app.infrastructure.database.models import (
 from app.modules.payflow.services.access_context_service import AccessContextService
 from app.modules.payflow.services.email_tracking import REMINDER_STAGES, normalize_subject
 from app.modules.payflow.services.payment_attribution import METHOD_NONE
+from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.payflow.services.strategy_service import MESSAGE_PURPOSES
 from app.shared.enums import PayflowCommStatus, PayflowPaymentTxnDirection, PayflowPaymentTxnStatus
 
@@ -66,6 +67,7 @@ def min_deliveries() -> int:
 @dataclass(frozen=True)
 class SubjectFilters:
     client_ids: list[int] | None = None  # None = every client (platform-wide user)
+    scope: PortfolioScope = PortfolioScope()  # the user's portfolio limits
     portfolio_ids: tuple[int, ...] = ()
     strategy_id: int | None = None
     reminder_stage: str | None = None
@@ -161,6 +163,7 @@ class PayflowEmailSubjectService:
             raise ValidationAppError(f"reminder_stage must be one of: {', '.join(REMINDER_STAGES)}")
         return SubjectFilters(
             client_ids=client_ids,
+            scope=self.access.portfolio_scope(user),
             # Portfolios belong to one client: they only narrow a single-client selection.
             portfolio_ids=tuple(portfolio_ids or ()) if client_id is not None else (),
             strategy_id=strategy_id,
@@ -195,6 +198,7 @@ class PayflowEmailSubjectService:
 
     def _conditions(self, filters: SubjectFilters) -> list[Any]:
         conditions = [C.channel == "Email", C.subject_key.isnot(None), C.sent_at.isnot(None)]
+        conditions.append(filters.scope.account_clause(C.client_id, C.account_id))
         if filters.client_ids is not None:
             conditions.append(C.client_id.in_(filters.client_ids))
         if filters.portfolio_ids:
@@ -346,6 +350,7 @@ class PayflowEmailSubjectService:
             T.direction == PayflowPaymentTxnDirection.PAYMENT.value,
             T.status == PayflowPaymentTxnStatus.SUCCEEDED.value,
             T.attribution_method == METHOD_NONE,
+            filters.scope.account_clause(T.client_id, T.account_id),
         )
         if filters.client_ids is not None:
             query = query.filter(T.client_id.in_(filters.client_ids))
@@ -370,6 +375,17 @@ class PayflowEmailSubjectService:
             clients = clients.filter(PayflowClientModel.id.in_(allowed))
             portfolios = portfolios.filter(PayflowPortfolioModel.client_id.in_(allowed))
             workflows = workflows.filter(PayflowStrategyModel.client_id.in_(allowed))
+            scope = self.access.portfolio_scope(user)
+            portfolios = portfolios.filter(
+                scope.clause(PayflowPortfolioModel.client_id, PayflowPortfolioModel.id)
+            )
+            workflows = workflows.filter(
+                scope.clause(
+                    PayflowStrategyModel.client_id,
+                    PayflowStrategyModel.portfolio_id,
+                    null_visible=True,
+                )
+            )
         return {
             "date_ranges": list(DATE_RANGES),
             "clients": [

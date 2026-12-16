@@ -142,6 +142,7 @@ class ComplianceOverrideService:
             raise NotFoundError("Account not found")
         if not self.access.can_see_client(user, account.client_id):
             raise ForbiddenError("Client access denied")
+        self.access.assert_account_in_scope(user, account)
         return account
 
     def _can_request(self, user: UserModel, client_id: int) -> bool:

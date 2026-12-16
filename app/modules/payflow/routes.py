@@ -184,6 +184,18 @@ def _assert_view_client(access: AccessContextService, user: UserModel, client_id
         raise ForbiddenError("Client access denied")
 
 
+def _own_portfolios(
+    access: AccessContextService, user: UserModel, client_id: int, data: dict
+) -> dict:
+    """Leave out the portfolios this user may not see."""
+    scope = access.portfolio_scope(user)
+    if scope.is_restricted(client_id):
+        data["portfolios"] = [p for p in data["portfolios"] if scope.allows(client_id, p["id"])]
+        if "portfolio_count" in data:
+            data["portfolio_count"] = len(data["portfolios"])
+    return data
+
+
 def _assert_client_permission(
     db, user: UserModel, client_id: int, permission: str
 ) -> None:
@@ -550,7 +562,7 @@ def get_client(client_id: int, user: RequirePayflowProduct, db: DbSession):
     try:
         access = AccessContextService(db)
         _assert_view_client(access, user, client_id)
-        return PayflowClientService(db).get_client(client_id)
+        return _own_portfolios(access, user, client_id, PayflowClientService(db).get_client(client_id))
     except AppError as exc:
         raise _map_error(exc) from exc
 
@@ -623,7 +635,9 @@ def list_portfolios(client_id: int, user: RequirePayflowProduct, db: DbSession):
     try:
         access = AccessContextService(db)
         _assert_view_client(access, user, client_id)
-        return PayflowClientService(db).list_portfolios(client_id)
+        return _own_portfolios(
+            access, user, client_id, PayflowClientService(db).list_portfolios(client_id)
+        )
     except AppError as exc:
         raise _map_error(exc) from exc
 
@@ -633,6 +647,8 @@ def get_portfolio(client_id: int, portfolio_id: int, user: RequirePayflowProduct
     try:
         access = AccessContextService(db)
         _assert_view_client(access, user, client_id)
+        if not access.portfolio_scope(user).allows(client_id, portfolio_id):
+            raise NotFoundError("Portfolio not found")
         return PayflowClientService(db).get_portfolio(client_id, portfolio_id)
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -2383,6 +2399,7 @@ def list_workflow_worker_logs(
             search=search,
             limit=limit,
             allowed_client_ids=allowed,
+            scope=access.portfolio_scope(user),
         )
         return {"items": items}
     except AppError as exc:
@@ -2411,6 +2428,7 @@ def list_workflow_runs(
             status=status_filter,
             limit=limit,
             allowed_client_ids=allowed,
+            scope=access.portfolio_scope(user),
         )
         return {"items": items}
     except AppError as exc:
@@ -2433,6 +2451,9 @@ def get_workflow_run(run_id: int, user: RequirePayflowProduct, db: DbSession):
             user, "view_workflows", int(run_client_id)
         ):
             raise ForbiddenError("Client access denied")
+        access.assert_record_in_scope(
+            user, run_client_id, item.get("account_id"), "Workflow run not found"
+        )
         return item
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -2453,6 +2474,9 @@ def get_workflow_run_adaptive(run_id: int, user: RequirePayflowProduct, db: DbSe
             raise NotFoundError("Workflow run not found")
         if not access.can(user, "view_workflows", int(run.client_id)):
             raise ForbiddenError("Client access denied")
+        access.assert_record_in_scope(
+            user, run.client_id, run.account_id, "Workflow run not found"
+        )
         item = AdaptiveWorkflowService(db).get_run_adaptive(run_id)
         if not item:
             raise NotFoundError("Workflow run not found")
@@ -2521,6 +2545,7 @@ def list_adaptive_decisions(
             run_id=run_id,
             limit=limit,
             allowed_client_ids=allowed,
+            scope=access.portfolio_scope(user),
         )
         return {"items": items}
     except AppError as exc:

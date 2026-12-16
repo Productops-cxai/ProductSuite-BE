@@ -908,6 +908,7 @@ class PayflowPaymentOutcomeService:
         if not account:
             raise NotFoundError("Account not found")
         self._assert_case_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
         self.refresh_overdue_plans(account_id)
 
         txns = (

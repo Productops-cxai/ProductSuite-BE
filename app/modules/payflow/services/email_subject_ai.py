@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -967,7 +968,17 @@ class PayflowEmailSubjectAiService:
         if row is None:
             raise NotFoundError("Workflow not found")
         self._assert_can(user, row.client_id, VIEW_WORKFLOWS)
+        if row.portfolio_id is not None and not self.access.portfolio_scope(user).allows(
+            row.client_id, row.portfolio_id
+        ):
+            raise NotFoundError("Workflow not found")
         return row
+
+    def _workflows_in_scope(self, user: UserModel) -> Any:
+        """Workflows of the user's portfolios and client-wide ones."""
+        return self.access.portfolio_scope(user).clause(
+            PayflowStrategyModel.client_id, PayflowStrategyModel.portfolio_id, null_visible=True
+        )
 
     def _assert_can(self, user: UserModel, client_id: int, permission: str) -> None:
         """The user is assigned to the client and holds `permission` for it."""
@@ -1246,7 +1257,9 @@ class PayflowEmailSubjectAiService:
         """Every email step of the Active workflows the user can see, measured against comparable
         templates. By default only the under-performing ones. Read-only: no AI, nothing saved."""
         allowed = self.subjects._visible_client_ids(user, VIEW_WORKFLOWS)
-        query = self.db.query(PayflowStrategyModel).filter(PayflowStrategyModel.status == "Active")
+        query = self.db.query(PayflowStrategyModel).filter(
+            PayflowStrategyModel.status == "Active", self._workflows_in_scope(user)
+        )
         if client_id is not None:
             self._assert_can(user, client_id, VIEW_WORKFLOWS)
             query = query.filter(PayflowStrategyModel.client_id == client_id)
@@ -1462,7 +1475,12 @@ class PayflowEmailSubjectAiService:
         query = self.db.query(PayflowMessageProposalModel)
         allowed = self.subjects._visible_client_ids(user, VIEW_WORKFLOWS)
         if allowed is not None:
-            query = query.filter(PayflowMessageProposalModel.client_id.in_(allowed))
+            query = query.filter(
+                PayflowMessageProposalModel.client_id.in_(allowed),
+                PayflowMessageProposalModel.strategy_id.in_(
+                    select(PayflowStrategyModel.id).where(self._workflows_in_scope(user))
+                ),
+            )
         if client_id is not None:
             query = query.filter(PayflowMessageProposalModel.client_id == client_id)
         if strategy_id is not None:
@@ -1618,6 +1636,7 @@ class PayflowEmailSubjectAiService:
         strategy = self._strategy(user, strategy_id)
         filters = SubjectFilters(
             client_ids=[strategy.client_id],
+            scope=self.access.portfolio_scope(user),
             strategy_id=strategy.id,
             audience=(audience or "").strip() or None,
         )

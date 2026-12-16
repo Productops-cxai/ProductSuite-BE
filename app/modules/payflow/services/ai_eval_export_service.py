@@ -175,7 +175,12 @@ class AiEvalExportService:
             return {"human_reviews": 0, "reviews_with_confidence": 0, "avg_confidence": None}
         q = self.db.query(PayflowHumanReviewModel.confidence)
         if scoped is not None:
-            q = q.filter(PayflowHumanReviewModel.client_id.in_(scoped))
+            q = q.filter(
+                PayflowHumanReviewModel.client_id.in_(scoped),
+                self.access.portfolio_scope(user).account_clause(
+                    PayflowHumanReviewModel.client_id, PayflowHumanReviewModel.account_id
+                ),
+            )
         values = [row[0] for row in q.all()]
         scored = [float(v) for v in values if v is not None]
         return {
@@ -250,7 +255,14 @@ class AiEvalExportService:
             .order_by(PayflowStrategyVersionModel.id.desc())
         )
         if scoped is not None:
-            versions_q = versions_q.filter(PayflowStrategyModel.client_id.in_(scoped))
+            versions_q = versions_q.filter(
+                PayflowStrategyModel.client_id.in_(scoped),
+                self.access.portfolio_scope(user).clause(
+                    PayflowStrategyModel.client_id,
+                    PayflowStrategyModel.portfolio_id,
+                    null_visible=True,
+                ),
+            )
         # History table can store multiple status snapshots for the same version
         # number (approve → activate, etc.). For eval export keep one row per
         # (strategy_id, version) — newest history id wins.

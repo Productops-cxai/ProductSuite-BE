@@ -27,6 +27,7 @@ from app.infrastructure.database.models import (
     PayflowWorkflowStepRunModel,
     UserModel,
 )
+from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.payflow.services.strategy_service import (
     follow_up_for,
     follow_up_level,
@@ -616,6 +617,7 @@ class AdaptiveWorkflowService:
         run_id: int | None = None,
         limit: int = 100,
         allowed_client_ids: list[int] | None = None,
+        scope: PortfolioScope | None = None,
     ) -> list[dict[str, Any]]:
         q = (
             self.db.query(PayflowAdaptiveDecisionModel, PayflowWorkflowRunModel.client_id)
@@ -632,6 +634,12 @@ class AdaptiveWorkflowService:
             q = q.filter(PayflowAdaptiveDecisionModel.run_id == run_id)
         if allowed_client_ids is not None:
             q = q.filter(PayflowWorkflowRunModel.client_id.in_(allowed_client_ids))
+        if scope is not None:
+            q = q.filter(
+                scope.account_clause(
+                    PayflowWorkflowRunModel.client_id, PayflowWorkflowRunModel.account_id
+                )
+            )
         rows = (
             q.order_by(PayflowAdaptiveDecisionModel.id.desc())
             .limit(max(1, min(limit, 500)))

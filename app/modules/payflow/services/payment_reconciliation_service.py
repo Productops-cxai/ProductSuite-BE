@@ -192,7 +192,13 @@ class PaymentReconciliationService:
             .order_by(PayflowPaymentTransactionModel.id.desc())
         )
         if scope is not None:
-            q = q.filter(PayflowPaymentTransactionModel.client_id.in_(scope))
+            q = q.filter(
+                PayflowPaymentTransactionModel.client_id.in_(scope),
+                self.access.portfolio_scope(user).account_clause(
+                    PayflowPaymentTransactionModel.client_id,
+                    PayflowPaymentTransactionModel.account_id,
+                ),
+            )
         if portfolio_id:
             q = q.join(PayflowAccountModel).filter(
                 PayflowAccountModel.portfolio_id == portfolio_id

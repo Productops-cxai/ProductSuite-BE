@@ -144,3 +144,181 @@ def restrict(db, user: UserModel, client, portfolios) -> None:
             )
         )
     db.commit()
+
+
+def grant_all(db, role_code: str) -> None:
+    """Give a role every permission, so a refusal can only come from portfolio access."""
+    from app.infrastructure.database.models import (
+        PayflowPermissionModel,
+        PayflowRolePermissionModel,
+    )
+
+    role = role_id(db, role_code)
+    held = {
+        r.permission_id
+        for r in db.query(PayflowRolePermissionModel).filter_by(payflow_role_id=role)
+    }
+    for permission in db.query(PayflowPermissionModel).all():
+        if permission.id not in held:
+            db.add(PayflowRolePermissionModel(payflow_role_id=role, permission_id=permission.id))
+    db.commit()
+
+
+def add_case_data(db, account, label: str) -> SimpleNamespace:
+    """One of everything PayFlow keeps per account. ``label`` is part of every text."""
+    from datetime import date, datetime, timedelta, timezone
+    from uuid import uuid4
+
+    from app.infrastructure.database.models import (
+        PayflowAdaptiveDecisionModel,
+        PayflowCommunicationModel,
+        PayflowComplianceOverrideModel,
+        PayflowComplianceRuleModel,
+        PayflowEmailUnsubscribeEventModel,
+        PayflowHumanReviewModel,
+        PayflowOperationalExceptionModel,
+        PayflowPaymentLinkModel,
+        PayflowPaymentPlanModel,
+        PayflowPaymentTransactionModel,
+        PayflowStrategyModel,
+        PayflowWorkflowRunModel,
+        PayflowWorkflowWorkerLogModel,
+    )
+
+    now = datetime.now(timezone.utc)
+    own = {"client_id": account.client_id, "account_id": account.id}
+
+    def add(row):
+        db.add(row)
+        db.flush()
+        return row
+
+    strategy = add(
+        PayflowStrategyModel(
+            code=f"wf-{label}",
+            name=f"Workflow {label}",
+            client_id=account.client_id,
+            portfolio_id=account.portfolio_id,
+            status="Active",
+            steps=[],
+        )
+    )
+    run = add(
+        PayflowWorkflowRunModel(
+            **own, strategy_id=strategy.id, portfolio_id=account.portfolio_id, started_at=now
+        )
+    )
+    comm = add(
+        PayflowCommunicationModel(
+            **own,
+            code=f"COM-{label}",
+            channel="Email",
+            purpose="Payment Reminder",
+            status="Failed",
+            subject=f"Subject {label}",
+            subject_key=f"Subject {label}",
+            recipient=account.email,
+            sent_at=now,
+            strategy_id=strategy.id,
+        )
+    )
+    link = add(
+        PayflowPaymentLinkModel(
+            **own, token=f"tok-{label}", communication_id=comm.id, expires_at=now + timedelta(days=5)
+        )
+    )
+    plan = add(
+        PayflowPaymentPlanModel(
+            **own,
+            public_id=f"plan-{label}",
+            payment_link_id=link.id,
+            label=f"Plan {label}",
+            installments_total=2,
+            installment_amount=10,
+            total_payable=20,
+            start_date=date.today(),
+        )
+    )
+    txn = add(
+        PayflowPaymentTransactionModel(
+            **own, public_id=f"txn-{label}", amount=100, option_type="Partial", completed_at=now
+        )
+    )
+    review = add(
+        PayflowHumanReviewModel(
+            **own, code=f"HR-{label}", reason="Dispute", proposed_action="Send Email"
+        )
+    )
+    exception = add(
+        PayflowOperationalExceptionModel(
+            **own, exception_type="Failed Delivery", reason=f"Bounced {label}", dedupe_key=uuid4().hex
+        )
+    )
+    unsubscribe = add(
+        PayflowEmailUnsubscribeEventModel(
+            **own,
+            action="unsubscribe",
+            account_reference=account.account_reference,
+            customer_name=account.customer_name,
+        )
+    )
+    log = add(
+        PayflowWorkflowWorkerLogModel(
+            **own,
+            portfolio_id=account.portfolio_id,
+            event_type="step_done",
+            message=f"Log {label}",
+            run_id=run.id,
+        )
+    )
+    decision = add(
+        PayflowAdaptiveDecisionModel(
+            run_id=run.id,
+            account_id=account.id,
+            strategy_id=strategy.id,
+            action="wait",
+            reason=f"Decision {label}",
+            status="awaiting_approval",
+        )
+    )
+    rule = add(
+        PayflowComplianceRuleModel(
+            code=f"CMP-{label}",
+            name=f"Compliance {label}",
+            category="Contact Limits",
+            rule_type="JUR-02",
+            enforcement="Mandatory",
+            country="Canada",
+            channel="Email",
+            action="Block",
+            status="Active",
+            override_policy="Client Approval",
+            conditions=[],
+            settings={},
+        )
+    )
+    override = add(
+        PayflowComplianceOverrideModel(
+            **own, rule_id=rule.id, channel="Email", reason=f"Reason {label}", evidence="note"
+        )
+    )
+    account.email_consent = False
+    account.recovered_balance = 100
+    db.commit()
+    return SimpleNamespace(
+        account=account,
+        label=label,
+        strategy=strategy.id,
+        run=run.id,
+        comm=comm.id,
+        link=link.id,
+        plan=plan.public_id,
+        txn=txn.public_id,
+        review=review.id,
+        exception=exception.id,
+        unsubscribe=unsubscribe.id,
+        log=log.id,
+        decision=decision.id,
+        override=override.id,
+        rule=rule.id,
+    )
