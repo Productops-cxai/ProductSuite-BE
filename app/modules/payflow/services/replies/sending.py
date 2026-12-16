@@ -3,8 +3,6 @@
 The message is saved as ``sending`` and committed before SendGrid is called. So whatever
 happens next, PayFlow knows an email may be on its way and never sends it a second time:
 
-in_review -> sending     it breaks a compliance limit, and a reviewer approved it
-          -> rejected    by the reviewer, or "withdrawn" by its writer
 sending -> sent          SendGrid accepted it
         -> failed        SendGrid refused it, or was never reached
         -> unconfirmed   no answer; a person or a delivery event settles it
@@ -23,7 +21,7 @@ from uuid import uuid4
 from sqlalchemy import true
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import AppError, ForbiddenError, NotFoundError
+from app.core.exceptions import AppError, NotFoundError
 from app.infrastructure.database.models import (
     PayflowConversationAttachmentModel,
     PayflowConversationAuditModel,
@@ -49,22 +47,9 @@ from app.modules.payflow.services.replies.compose import (
     choose_sender,
     validate_reply,
 )
-from app.modules.payflow.services.replies.eligibility import (
-    ReplyEligibility,
-    check_reply_eligibility,
-)
-from app.modules.payflow.services.replies.notifications import (
-    notify_reviewers,
-    notify_writer,
-    resolve_message,
-)
-from app.modules.payflow.services.replies.queries import REVIEW, SEND, ReplyQueries
-from app.modules.payflow.services.replies.state import (
-    CLOSED,
-    NOT_OUT,
-    ConversationState,
-    utcnow,
-)
+from app.modules.payflow.services.replies.eligibility import check_reply_eligibility
+from app.modules.payflow.services.replies.queries import SEND, ReplyQueries
+from app.modules.payflow.services.replies.state import CLOSED, ConversationState, utcnow
 
 logger = logging.getLogger("app.payflow.replies.sending")
 
@@ -86,7 +71,7 @@ def thread_headers(
         db.query(Message.kind, Message.message_id)
         .filter(
             Message.conversation_id == conversation.id,
-            Message.send_status.not_in(NOT_OUT),
+            Message.send_status != "failed",
             Message.id < before if before else true(),
         )
         .order_by(Message.id.desc())
@@ -139,17 +124,21 @@ class ReplySendService:
             return self._result(user, row, earlier)
         self._assert_free(row, expected_version)
         files = self._files(row, user, attachment_ids)
-        sender, link, allowed = self._check(
+        sender, link = self._check(
             row, user, subject, body, sender_identity_id, include_payment_link
         )
 
-        stored, html = body.strip(), body_to_html(body)
+        text, html = body_to_text(body.strip()), body_to_html(body)
+        stored = body.strip()
         if link:
-            stored = f"{stored}\n\nPay securely: {link}"
+            line = f"Pay securely: {link}"
+            text, stored = f"{text}\n\n{line}", f"{stored}\n\n{line}"
             href = escape(link, quote=True)
             html += f'<p style="margin:0 0 14px; font-size:14px;">Pay securely: <a href="{href}">{href}</a></p>'
         subject = " ".join(subject.split())[:MAX_SUBJECT]
         now = utcnow()
+        message_id = new_message_id(sender.email)
+        headers = thread_headers(self.db, row, message_id)
         message = Message(
             conversation_id=row.id,
             kind="agent",
@@ -160,13 +149,12 @@ class ReplySendService:
             subject=subject,
             text=stored,
             html=html,
-            message_id=new_message_id(sender.email),
-            send_status="in_review" if allowed.needs_review else "sending",
-            violations=allowed.violations or None,
+            message_id=message_id,
+            send_status="sending",
             sender_identity_id=sender.id,
             agent_user_id=user.id,
             agent_name=user.full_name,
-            dispatched_at=None if allowed.needs_review else now,
+            dispatched_at=now,
             idempotency_key=idempotency_key,
             at=now,
         )
@@ -176,125 +164,6 @@ class ReplySendService:
             file.message_id = message.id
         # Kept until the email is out, so a failure never costs the agent their text.
         self.drafts.save(row, user, subject=subject, body=body, sender_identity_id=sender_identity_id)
-        if allowed.needs_review:
-            self.state.audit(
-                row, "agent_reply_submitted", user=user,
-                details={"message_id": message.id, "rules": [v["code"] for v in allowed.violations]},
-            )  # fmt: skip
-            notify_reviewers(self.db, row, message)
-            self.db.commit()
-        else:
-            self._dispatch(row, message, sender, [a for _, a in files])
-        return self._result(user, row, message)
-
-    def review(
-        self,
-        user: UserModel,
-        conversation_id: int,
-        message_id: int,
-        *,
-        decision: Literal["approve", "reject"],
-        note: str | None,
-        expected_version: int,
-    ) -> dict[str, Any]:
-        """A reviewer decides about an answer that breaks a compliance limit."""
-        row = self.queries.get(user, conversation_id, REVIEW)
-        message = self._waiting(row, message_id)
-        if message.agent_user_id == user.id:
-            raise ReplyError(
-                "own_reply", "Another person has to review your own reply.", status_code=403
-            )
-        note = (note or "").strip() or None
-        if decision == "reject":
-            if note is None:
-                raise ReplyError("note_required", "Tell the agent why this reply is rejected.")
-            self._reviewed(message, user)
-            self._take_back(row, message, "rejected", note, user)
-            notify_writer(self.db, row, message, "review_rejected")
-            self.db.commit()
-            return self._result(user, row, message)
-
-        self.state.assert_version(row, expected_version)
-        sender, _, allowed = self._check(
-            row, user, message.subject, message.text, message.sender_identity_id, False
-        )
-        # Time has passed since it was written: approve only what the reviewer has seen.
-        seen = {v["code"] for v in message.violations or []}
-        if not {v["code"] for v in allowed.violations} <= seen:
-            message.violations = allowed.violations
-            self.db.commit()
-            raise ReplyError(
-                "violations_changed",
-                "Another compliance rule applies now. Please check it before approving.",
-                status_code=409,
-                errors=allowed.violations,
-            )
-        files = [
-            EmailAttachment(f.file_name, f.content_type, open_private(f.path))
-            for f in self.db.query(PayflowConversationAttachmentModel)
-            .filter_by(message_id=message.id)
-            .order_by(PayflowConversationAttachmentModel.id)
-        ]
-        self._reviewed(message, user)
-        message.send_status = "sending"
-        message.from_email, message.from_name = sender.email, sender.name
-        message.dispatched_at = message.at = utcnow()
-        self.state.audit(row, "agent_reply_approved", user=user, details={"message_id": message.id})
-        resolve_message(self.db, message, "approved", user.full_name)
-        self._dispatch(row, message, sender, files)
-        if message.send_status == "failed":
-            notify_writer(self.db, row, message, "reply_failed")
-            self.db.commit()
-        return self._result(user, row, message)
-
-    def withdraw(self, user: UserModel, conversation_id: int, message_id: int) -> dict[str, Any]:
-        """The writer takes it back, to change it or to send it later."""
-        row = self.queries.get(user, conversation_id, SEND)
-        message = self._waiting(row, message_id)
-        if message.agent_user_id != user.id:
-            raise ForbiddenError("Only the person who wrote this reply can withdraw it.")
-        self._take_back(row, message, "withdrawn", None, user)
-        self.db.commit()
-        return self._result(user, row, message)
-
-    def _waiting(self, row: Conversation, message_id: int) -> Message:
-        """The answer to decide about, with its conversation locked."""
-        self.state.lock(row)
-        message = self.db.get(Message, message_id)
-        if message is None or message.conversation_id != row.id or message.kind != "agent":
-            raise NotFoundError("Message not found")
-        self.db.refresh(message)
-        if message.send_status != "in_review":
-            raise ReplyError(
-                "already_reviewed", "This reply is no longer waiting for review.", status_code=409
-            )
-        return message
-
-    @staticmethod
-    def _reviewed(message: Message, user: UserModel) -> None:
-        message.reviewed_by_user_id, message.reviewed_by_name = user.id, user.full_name
-        message.reviewed_at = utcnow()
-
-    def _take_back(
-        self, row: Conversation, message: Message, status: str, reason: str | None, user: UserModel
-    ) -> None:
-        message.send_status, message.failure_reason = status, reason
-        self._files_back_to_draft(message)
-        # The note is free text and can name the customer, so it stays with the message.
-        self.state.audit(
-            row, f"agent_reply_{status}", user=user, details={"message_id": message.id}
-        )
-        resolve_message(self.db, message, status, user.full_name)
-
-    def _dispatch(
-        self,
-        row: Conversation,
-        message: Message,
-        sender: SenderOption,
-        files: list[EmailAttachment],
-    ) -> None:
-        """Commits "being sent", sends, and stores what SendGrid answered."""
-        headers = thread_headers(self.db, row, message.message_id, before=message.id)
         reply_to = reply_to_for(
             self.db, client=row.client, account=row.account, conversation_id=row.id
         )
@@ -303,9 +172,9 @@ class ReplySendService:
         sent = send_collection_email(
             self.db,
             to_email=message.to_email,
-            subject=message.subject,
-            body=body_to_text(message.text),
-            html_body=message.html,
+            subject=subject,
+            body=text,
+            html_body=html,
             email_type="conversation_reply",
             custom_args={"conversation_message_id": str(message.id)},
             from_email=sender.email,
@@ -313,11 +182,12 @@ class ReplySendService:
             api_key=sender.api_key,
             reply_to=reply_to,
             headers=headers,
-            attachments=files or None,
+            attachments=[a for _, a in files] or None,
             commit=False,
         )
         self._store_answer(row, message, sent)
         self.db.commit()
+        return self._result(user, row, message)
 
     def confirm(
         self,
@@ -456,7 +326,7 @@ class ReplySendService:
         body: str,
         sender_identity_id: int | None,
         include_payment_link: bool,
-    ) -> tuple[SenderOption, str | None, ReplyEligibility]:
+    ) -> tuple[SenderOption, str | None]:
         errors = validate_reply(
             self.db, row, subject=subject, body=body, sender_identity_id=sender_identity_id
         )
@@ -473,7 +343,7 @@ class ReplySendService:
                 )
         allowed = check_reply_eligibility(self.db, row.account, message_text=body, record=not errors)
         if errors:
-            if not allowed.ok and not allowed.needs_review:
+            if not allowed.ok:
                 errors.append(
                     {
                         "field": None,
@@ -482,7 +352,7 @@ class ReplySendService:
                     }
                 )
             raise ReplyError("reply_invalid", errors[0]["message"], errors=errors)
-        if not allowed.ok and not allowed.needs_review:
+        if not allowed.ok:
             self.state.audit(row, "agent_reply_blocked", user=user, reason=allowed.reason)
             self.db.commit()
             raise ReplyError(
@@ -492,7 +362,7 @@ class ReplySendService:
                     {"next_at": allowed.next_at.isoformat() if allowed.next_at else None}
                 ],
             )
-        return choose_sender(self.db, row, sender_identity_id), link, allowed
+        return choose_sender(self.db, row, sender_identity_id), link
 
     def _payment_link(self, row: Conversation) -> str | None:
         from app.modules.payflow.services.payment_link_service import PayflowPaymentLinkService
@@ -531,9 +401,6 @@ class ReplySendService:
 
     def _lost(self, row: Conversation, message: Message, reason: str) -> None:
         self.state.back_to_awaiting(row, message, reason)
-        self._files_back_to_draft(message)
-
-    def _files_back_to_draft(self, message: Message) -> None:
         # Files that are still in the draft go back to it.
         self.db.query(PayflowConversationAttachmentModel).filter(
             PayflowConversationAttachmentModel.message_id == message.id,

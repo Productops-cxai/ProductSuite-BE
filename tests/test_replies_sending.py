@@ -398,6 +398,17 @@ def test_clients_own_webhook_key_is_used_for_its_replies(w):
         assert _resolve_client_webhook_keys(w.db, events) == [f"key-of-{w.x.id}"]
 
 
+def test_compliance_limit_blocks_the_reply(w):
+    from tests.test_replies_compose import legal_hours
+
+    row = conv(w)
+    legal_hours(w)
+    blocked = reply(w, row)
+    assert code(blocked) == (400, "reply_blocked")
+    assert blocked.json()["detail"]["errors"][0]["next_at"]
+    assert last(w) is None and w.sent == []
+
+
 def test_blocked_reply_audited_and_not_sent(w):
     row = conv(w)
     w.acc_north.email_consent = False

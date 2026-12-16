@@ -84,17 +84,9 @@ If step 2 starts a new thread, the mail provider changed our headers. Matching s
 
 ## A6. Compliance rules and an agent's answer (decided 2026-12-17)
 
-| Rule | An agent's answer |
-|---|---|
-| Hours, days, holidays, number of contacts, waiting periods, customer's preferred times | **Waits for a reviewer**, with the broken rule shown. Approved: it is sent |
-| A rule whose action is Require Approval or Flag for Review | Waits for a reviewer, except for the next row |
-| Cease communication, do not contact, a lawyer, bankruptcy, deceased, consent or opt-out | Refused |
-| Any other rule that blocks; provincial hold; email off for the client | Refused |
-
-Reviewer: `approve_human_reviews` for the client (Supervisor, Operations Admin), never the writer.
-These reviews are on the Customer Replies screen, not in the Human Review list: an entry there stops the
-account's workflow, and an account can have only one.
-The automated acknowledgment never goes to review; a limit delays or blocks it as before.
+Every compliance rule (contact hours, number of contacts, cease communication, consent, ...) also applies
+to an agent's answer. If one is broken, the answer is **blocked** and the reason is shown, as in Lovable
+and the stories. There is no review step for replies.
 
 ---
 
@@ -133,7 +125,6 @@ The automated acknowledgment never goes to review; a limit delays or blocks it a
 | `hold_workflows` | Flag and Hold Workflows | Hold |
 | `resume_workflows` | Resume Workflows | Resume |
 | `view_ai_audit_trail` | View AI Interaction & Audit Trail | Activity list |
-| `approve_human_reviews` (exists already) | Approve Human Reviews | Decide about an answer that waits for review (B5) |
 | `generate_ai_drafts`, `correct_customer_intent` | Generate AI-Assisted Drafts, Correct Customer Intent | Nothing yet (AI part) |
 
 Use `allowed_actions` of the conversation to show or hide buttons; it is already worked out for this user,
@@ -165,7 +156,7 @@ A tab inside Communications. Show it when the user has `view_customer_replies`.
 **Counters:** `GET /payflow/conversations/summary`
 
 ```json
-{"total": 14, "awaiting_agent_reply": 5, "agent_replied": 6, "closed": 3, "unread": 4, "in_review": 1, "unmatched": 2, "server_time": "2026-12-16T15:18:00Z"}
+{"total": 14, "awaiting_agent_reply": 5, "agent_replied": 6, "closed": 3, "unread": 4, "unmatched": 2, "server_time": "2026-12-16T15:18:00Z"}
 ```
 
 **List:** `GET /payflow/conversations`
@@ -177,7 +168,6 @@ A tab inside Communications. Show it when the user has `view_customer_replies`.
 | `status` | `Awaiting Agent Reply`, `Agent Replied`, `Closed` |
 | `ack_status` | A `status` from the table in B1 |
 | `unread` | `true`: only with unread messages |
-| `in_review` | `true`: only where an answer waits for review (the reviewer's list) |
 | `received_from`, `received_to` | A day `2026-12-01` (UTC) or a time with zone; the end day is included |
 | `page`, `page_size` | From 1; size 1 to 100, normally 20 |
 
@@ -192,7 +182,7 @@ The counters take the same filters.
     "subject": "Re: Payment reminder", "preview": "I already paid this.",
     "latest_received_at": "2026-12-16T15:00:00Z", "unread_count": 1,
     "status": "Awaiting Agent Reply", "acknowledgment": {"status": "pending", "label": "Pending", "minutes_left": 12, "urgent": false},
-    "in_review": false, "channel": "Email"
+    "channel": "Email"
   }],
   "total": 14, "page": 1, "page_size": 20, "server_time": "2026-12-16T15:18:00Z"
 }
@@ -211,7 +201,6 @@ Unread is per user. The preview is the customer's own words, without the quoted 
 ```json
 {
   "version": 7,
-  "pending_review": null,
   "last_agent_reply": {"user_name": "Agent One", "at": "2026-12-16T14:10:00Z"},
   "closed_by": null, "closed_at": null, "reopened_by": null, "reopened_at": null,
   "intent": null,
@@ -232,8 +221,6 @@ Unread is per user. The preview is the customer's own words, without the quoted 
 - Open the payment link for staff with `preview_url`; it is not counted as the customer's visit.
   `payment_link` is null when the account has no active link. One is made when an agent includes it.
 - `intent` is always null until the AI part is built.
-- `pending_review`: an answer that waits for a reviewer, see B5. `reply` and `close` in
-  `allowed_actions` are false in the meantime.
 
 **Trail:** `GET /payflow/conversations/{id}/messages` (`view_conversation_history`), oldest first.
 
@@ -244,7 +231,7 @@ Unread is per user. The preview is the customer's own words, without the quoted 
     "from": "jane@example.com", "to": "collections@payflow.example", "subject": "Re: Payment reminder",
     "text": "I already paid this.", "full_text": "I already paid this.\n\nOn Tue ... wrote: ...", "html": "<p>I already paid this.</p>",
     "at": "2026-12-16T15:00:00Z", "send_status": "received", "failure_reason": null, "sender_differs": false,
-    "response_minutes": null, "violations": [], "reviewed_by": null, "reviewed_at": null,
+    "response_minutes": null,
     "attachments": [{"id": 8, "file_name": "receipt.pdf", "content_type": "application/pdf", "size": 20480, "status": "not_scanned", "refused_reason": null}]
   }],
   "version": 7, "server_time": "2026-12-16T15:18:00Z"
@@ -256,8 +243,7 @@ Unread is per user. The preview is the customer's own words, without the quoted 
 | `kind` | `workflow` (our automated email), `customer`, `agent`, `ack`, `auto_reply` (out of office) |
 | `text` / `full_text` | Own words / whole email with the quoted part ("Show full email"). `text` is empty when the customer only sent a file or our email back: show "(No text)", as the preview does |
 | `html` | Already cleaned. Still show it in a sandboxed iframe |
-| `send_status` | `received`, `sending`, `sent`, `failed` (show `failure_reason`), `unconfirmed` (see B5), `in_review`, `rejected` (`failure_reason` is the reviewer's note), `withdrawn`. The last three never reached the customer: show them differently from a sent answer |
-| `violations` | The compliance rules this answer breaks or broke: `[{"code", "name", "reason"}]`. Highlight them |
+| `send_status` | `received`, `sending`, `sent`, `failed` (show `failure_reason`), `unconfirmed` (see B5) |
 | `sender_differs` | The customer wrote from an address that is not on the account: show a warning |
 | `response_minutes` | On an agent message: time since the customer's message |
 | `status` of a file | `refused`: show `refused_reason`, no download. `not_scanned`: say "not scanned for viruses" |
@@ -277,7 +263,6 @@ header: fetch it and save the blob).
 | 409 `conversation_closed`, `conversation_open` | Reload; someone was faster |
 | 409 `reply_in_progress` | A reply is being sent; try again in a moment |
 | 409 `reply_unconfirmed` | First settle that reply (B5) |
-| 409 `reply_in_review` | First decide or withdraw that reply (B5) |
 | 409 `other_conversation_open` | The customer has a newer open conversation; use that one |
 
 Closing does not resume a workflow on hold.
@@ -322,16 +307,8 @@ Error: 409 `already_linked`: reload the list.
 {"to_email": "jane@example.com", "default_subject": "Re: Payment reminder", "senders": [{"id": 3, "email": "collections@client-x.example", "name": "CLIENT X Collections", "is_default": true}], "restriction": null}
 ```
 
-`restriction` means an answer cannot go straight to the customer. Show it above the editor, highlighted:
-
-```json
-{"reason": "CMP-12: Contact Attempts greater than 3 / rolling 7 days", "next_at": null, "needs_review": true, "violations": [{"code": "CMP-12", "name": "Ontario · 3 contacts in 7 days", "reason": "Contact Attempts greater than 3 / rolling 7 days"}]}
-```
-
-- `needs_review: true`: label the button "Send for review". Pressing it does not send the email.
-- `needs_review: false`: Send is refused; show `reason`. `violations` can be empty (e.g. an opt-out).
-
-Drafting is allowed in both cases. `senders` is empty when the client has no verified address.
+`restriction` = `{"reason": "...", "next_at": "..."}` means no answer may go out now: show it above the
+editor. Drafting is still allowed. `senders` is empty when the client has no verified address.
 A sender with `id: null` is PayFlow's own address.
 
 **2. Draft.** Each user has their own.
@@ -358,9 +335,7 @@ Error: 400 `file_refused`: show `message`.
 }
 ```
 
-→ `{"message": {trail item}, "conversation": {detail}}`. **Look at `message.send_status`:** `sent` (the
-draft is gone), `in_review` (show "Sent for review", not "Sent") or `unconfirmed` (below). A rule can
-start to apply while the agent types, so `in_review` can come back without a `restriction` before.
+→ `{"message": {trail item}, "conversation": {detail}}`. The draft is gone.
 
 - `expected_version` is the `version` of the conversation **the agent is looking at**. Do not fetch a new
   one just before sending: that would hide a message the agent has not read.
@@ -371,12 +346,11 @@ start to apply while the agent types, so `in_review` can come back without a `re
 | Error | What to do |
 |---|---|
 | 400 `reply_invalid` | `errors` has every problem: `[{"field": "body", "code": "empty_message", "message": "..."}]`. Show each at its field. Codes: `empty_message`, `no_sender`, `sender_not_eligible`, `plans_not_enabled`, `partial_not_enabled`, `payment_link_unavailable`, `restricted` |
-| 400 `reply_blocked` | A strict compliance rule, an opt-out or a hold. Show `message`; `errors[0].next_at` is when it is allowed again (may be null). The draft stays |
+| 400 `reply_blocked` | A compliance rule. Show `message`; `errors[0].next_at` is when it is allowed again (may be null). The draft stays |
 | 409 `conversation_changed` | "Another agent replied / the customer wrote while you were typing". `errors[0]` = `{"current_version": 8, "last_agent_reply": {"user_name": "Agent Two", "at": "..."}}`. Reload the trail, keep the text, let the agent press Send again (with the new version and a new key) |
 | 409 `conversation_closed` | Offer Reopen |
 | 409 `reply_in_progress` | Someone's reply is on its way; try again in a moment |
 | 409 `reply_unconfirmed` | See below; `errors[0]` = `{"message_id": 60, "user_name": "Agent One"}` |
-| 409 `reply_in_review` | An answer already waits for review; `errors[0]` = `{"message_id": 60, "user_name": "Agent One"}`. Also when its writer changes the draft in the meantime |
 | 502 `reply_not_sent` | Not sent, the draft is kept. Offer "Try again" with a **new** key |
 
 **While the agent types:** the 20 second refresh of the detail shows a higher `version`. Compare
@@ -386,31 +360,6 @@ start to apply while the agent types, so `in_review` can come back without a `re
 `send_status: "unconfirmed"`, and new answers wait. Ask the agent: "Did the customer get this email?" →
 `POST /payflow/conversations/{id}/messages/{message_id}/confirm` `{"outcome": "sent"}` or `"not_sent"`.
 It often settles by itself. Error: 409 `already_settled`: reload.
-
-**Compliance review.** While an answer waits, the detail has:
-
-```json
-{"pending_review": {"message_id": 60, "agent_name": "Agent One", "submitted_at": "2026-12-16T22:05:00Z", "from": "collections@client-x.example", "to": "jane@example.com", "subject": "Re: Payment reminder", "text": "Thank you, we will check.", "html": "<p>...</p>", "attachments": [], "violations": [{"code": "CMP-12", "name": "Ontario · 3 contacts in 7 days", "reason": "Contact Attempts greater than 3 / rolling 7 days"}], "can_decide": true, "can_withdraw": false}}
-```
-
-- `can_decide`: show Approve and Reject with the highlighted `violations`.
-  `POST /payflow/conversations/{id}/messages/{message_id}/review`
-  `{"decision": "approve", "note": null, "expected_version": 7}`. **Approve sends the email at once**;
-  read `message.send_status` as after Send. Reject needs a `note`, which the agent sees.
-- `can_withdraw`: the writer takes it back to change it or to send it later.
-  `POST /payflow/conversations/{id}/messages/{message_id}/withdraw` (no body).
-- After a rejection or withdrawal the text and files are in the agent's draft again.
-- The conversation stays Awaiting Agent Reply until the email is sent.
-
-| Error of review and withdraw | What to do |
-|---|---|
-| 400 `note_required` | Ask for the reason |
-| 400 `reply_blocked`, `reply_invalid` | It may not be sent any more, e.g. the customer opted out. Show `message`; Reject still works |
-| 403 `own_reply` | Somebody else has to review it |
-| 409 `already_reviewed` | Reload; someone was faster, or it was withdrawn |
-| 409 `conversation_changed` | The customer wrote in the meantime. Reload the trail, then decide with the new version |
-| 409 `violations_changed` | One more rule applies by now. Reload, show the new `violations`, then decide again |
-| 502 `reply_not_sent` | Not sent. The text is back with the agent, who is notified |
 
 ---
 
@@ -471,7 +420,9 @@ Send only `enabled`, `wait_minutes` (1 to 1440) and `template` (up to 5000 chara
 every client until someone saves it on; the suggested text is filled in. Saving a change is the approval.
 Errors are plain text `detail` with status 400, as for the other client fields.
 
-### Reply Domain card (First Party clients only; not in Lovable)
+### Reply Domain card (First Party clients only)
+
+Lovable has this card too. Do not build its "Demo outcome" list: it is only for demonstrations.
 
 Beside the client's SendGrid settings. Do not show it for Third Party clients.
 
@@ -562,12 +513,10 @@ A limited user gets 404 for everything outside their portfolios and cannot run i
 ```
 
 - **Add the route** `/payflow/comms/replies/:conversationId`, before `/payflow/comms/:communicationId`.
-- `reply_kind`: `new`, `further` (wrote again), `reopened`, `reply_failed` (our answer did not arrive;
-  `preview` is empty), `review_needed` (for reviewers; `preview` names the rules), `review_rejected` (for
-  the writer only; `preview` is empty).
+- `reply_kind`: `new`, `further` (wrote again), `reopened`, `reply_failed` (our answer bounced; `preview`
+  is empty).
 - **Read** is per user: `POST /payflow/notifications/{id}/read`, `POST /payflow/notifications/read-all`.
-- **Resolved** is for everyone, when an agent answered (`agent_replied`) or closed (`closed`). A
-  `review_needed` one also when it was decided (`approved`, `rejected`, `withdrawn`). Show
+- **Resolved** is for everyone, when an agent answered (`agent_replied`) or closed (`closed`). Show
   "Resolved by Agent One". The automated acknowledgment resolves nothing.
 - Who gets them: active users with `view_customer_replies` for that client and portfolio. Operations
   Admins see the list but are not notified.

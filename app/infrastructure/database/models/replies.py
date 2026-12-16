@@ -238,7 +238,7 @@ class PayflowConversationMessageModel(Base):
     html: Mapped[str | None] = mapped_column(Text, nullable=True)
     message_id: Mapped[str | None] = mapped_column(String(998), nullable=True, index=True)
     sender_differs: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    # received | in_review | rejected | withdrawn | sending | sent | failed | unconfirmed
+    # received | sending | sent | failed | unconfirmed
     send_status: Mapped[str] = mapped_column(String(16), nullable=False)
     provider_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -247,11 +247,6 @@ class PayflowConversationMessageModel(Base):
     )
     agent_user_id: Mapped[uuid.UUID | None] = _user_fk()
     agent_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # The compliance rules an answer breaks: [{code, name, reason}]. Such an answer is reviewed.
-    violations: Mapped[list | None] = mapped_column(JSON, nullable=True)
-    reviewed_by_user_id: Mapped[uuid.UUID | None] = _user_fk()
-    reviewed_by_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    reviewed_at: Mapped[datetime | None] = _when()
     response_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     dispatched_at: Mapped[datetime | None] = _when()
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
