@@ -127,6 +127,7 @@ class WorkflowSuggestionService:
         self, user: UserModel, client_id: int, portfolio_id: int | None
     ) -> dict[str, Any]:
         self.strategies._assert_view(user, client_id)
+        self.strategies._assert_portfolio(user, client_id, portfolio_id)
         scope, accounts = load_suggest_scope(self.db, client_id, portfolio_id)
         return {
             "client_id": client_id,
@@ -146,7 +147,7 @@ class WorkflowSuggestionService:
         """`only_uncovered`: design workflows only for the accounts that fit no existing workflow
         (the automatic run on a scope that already has workflows) - never a second workflow for a
         segment that has one."""
-        self.strategies._assert_manage(user, client_id)
+        self.strategies._assert_manage(user, client_id, portfolio_id)
         client = load_client_context(self.db, client_id)
         scope, accounts = load_suggest_scope(self.db, client_id, portfolio_id)
         if only_uncovered:
@@ -264,7 +265,7 @@ class WorkflowSuggestionService:
             raise ValidationAppError(
                 "Only Draft, AI Proposed, Under Review or Approved workflows can be regenerated"
             )
-        self.strategies._assert_manage(user, original["client_id"])
+        self.strategies._assert_manage(user, original["client_id"], original["portfolio_id"])
         client = load_client_context(self.db, original["client_id"])
         rules = load_rules(self.db, original["client_id"])
         limits = design_limits(client, rules)
@@ -436,7 +437,7 @@ class WorkflowSuggestionService:
             raise ValidationAppError(
                 "Message text can only be written for Draft, AI Proposed or Under Review workflows"
             )
-        self.strategies._assert_manage(user, workflow["client_id"])
+        self.strategies._assert_manage(user, workflow["client_id"], workflow["portfolio_id"])
         one_text_step = _one_text_step(workflow, step_id, audience) if audience else None
         members = load_segment_members(self.db, workflow)
         found = find_audiences(members, segmentation=default_segmentation_config())  # the fixed age groups

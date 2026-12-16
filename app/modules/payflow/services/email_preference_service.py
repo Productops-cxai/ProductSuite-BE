@@ -508,6 +508,7 @@ class PayflowEmailPreferenceService:
                 raise ForbiddenError("Account access denied")
             if not self.access.can(user, "send_communications", account.client_id):
                 raise ForbiddenError("Send Communications permission required")
+            self.access.assert_account_in_scope(user, account)
         if not isinstance(email_consent, bool):
             raise ValidationAppError("email_consent must be true or false")
         previous = account.email_consent
@@ -597,6 +598,7 @@ class PayflowEmailPreferenceService:
                 raise ForbiddenError("Account access denied")
             if not self.access.can(user, "view_communications", account.client_id):
                 raise ForbiddenError("View Communications permission required")
+            self.access.assert_account_in_scope(user, account)
         return {
             "last_unsubscribe": self._serialize_event(
                 self._latest_event(account_id, action=ACTION_UNSUBSCRIBE)
@@ -678,7 +680,12 @@ class PayflowEmailPreferenceService:
         if not self.access.is_operations_admin(user):
             ctx = self.access.build_context(user)
             allowed = list(ctx.get("client_ids") or [])
-            q = q.filter(PayflowAccountModel.client_id.in_(allowed or [-1]))
+            q = q.filter(
+                PayflowAccountModel.client_id.in_(allowed or [-1]),
+                self.access.portfolio_scope(user).clause(
+                    PayflowAccountModel.client_id, PayflowAccountModel.portfolio_id
+                ),
+            )
 
         total = q.count()
         rows = (

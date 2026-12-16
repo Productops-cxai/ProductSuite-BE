@@ -27,6 +27,7 @@ from app.infrastructure.database.models import (
     PayflowWorkflowStepRunModel,
     UserModel,
 )
+from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.payflow.services.strategy_service import (
     follow_up_for,
     follow_up_level,
@@ -35,6 +36,7 @@ from app.modules.payflow.services.strategy_service import (
 from app.modules.payflow.services.workflow_condition_runtime import payment_status
 from app.modules.payflow.services.workflow_contact_runtime import audience_message_config, localized_message_config
 from app.modules.payflow.services.workflow_execution_service import WorkflowExecutionService
+from app.modules.payflow.services.workflow_hold_service import WorkflowHoldService
 from app.modules.payflow.services.workflow_queue import (
     cancel_pending_jobs_for_run,
     enqueue_reassess_run,
@@ -246,6 +248,12 @@ class AdaptiveWorkflowService:
             return {"skipped": True, "reason": "missing_strategy_or_account", "abort_send": True}
         if not bool(getattr(strategy, "adaptive", True)):
             return {"skipped": True, "reason": "not_adaptive", "abort_send": False}
+
+        # Nothing is decided during a person's hold; the events wait for the resume.
+        if WorkflowHoldService(self.db).active_hold(account.id):
+            if commit:
+                self.db.commit()
+            return {"skipped": True, "reason": "workflow_hold", "abort_send": True}
 
         job = self.db.get(PayflowWorkflowJobModel, job_id) if job_id else None
         if job and self._job_decision_superseded(job):
@@ -616,6 +624,7 @@ class AdaptiveWorkflowService:
         run_id: int | None = None,
         limit: int = 100,
         allowed_client_ids: list[int] | None = None,
+        scope: PortfolioScope | None = None,
     ) -> list[dict[str, Any]]:
         q = (
             self.db.query(PayflowAdaptiveDecisionModel, PayflowWorkflowRunModel.client_id)
@@ -632,6 +641,12 @@ class AdaptiveWorkflowService:
             q = q.filter(PayflowAdaptiveDecisionModel.run_id == run_id)
         if allowed_client_ids is not None:
             q = q.filter(PayflowWorkflowRunModel.client_id.in_(allowed_client_ids))
+        if scope is not None:
+            q = q.filter(
+                scope.account_clause(
+                    PayflowWorkflowRunModel.client_id, PayflowWorkflowRunModel.account_id
+                )
+            )
         rows = (
             q.order_by(PayflowAdaptiveDecisionModel.id.desc())
             .limit(max(1, min(limit, 500)))

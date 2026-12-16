@@ -20,12 +20,14 @@ from app.infrastructure.database.models import (
     PayflowPortfolioModel,
     PayflowStrategyModel,
     PayflowStrategyVersionModel,
+    PayflowWorkflowHoldModel,
     PayflowWorkflowJobModel,
     PayflowWorkflowRunModel,
     PayflowWorkflowStepRunModel,
     PayflowWorkflowWorkerLogModel,
 )
 from app.modules.payflow.services.communication_service import PayflowCommunicationService
+from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.payflow.services.rule_runtime_service import RuleRuntimeService
 from app.modules.payflow.services.strategy_service import MESSAGE_TEMPLATES
 from app.modules.payflow.services.workflow_condition_runtime import (
@@ -48,6 +50,7 @@ from app.modules.payflow.services.workflow_contact_runtime import (
     send_succeeded,
     should_flag_unreachable,
 )
+from app.modules.payflow.services.workflow_hold_service import WorkflowHoldService, WorkflowOnHold
 from app.modules.payflow.services.workflow_queue import (
     cancel_pending_jobs_for_run,
     enqueue_enroll_strategy,
@@ -480,6 +483,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 dedupe=True,
             )
         except Exception:  # noqa: BLE001
@@ -700,6 +704,16 @@ class WorkflowExecutionService:
             job_id=job.id,
             step_id=job.step_id,
         )
+        if job.job_type == PayflowWorkflowJobType.PROCESS_INBOUND_EMAIL.value:
+            from app.modules.payflow.services.replies.inbound import give_up
+
+            give_up(self.db, int((job.payload or {})["inbound_email_id"]))
+        if job.job_type == PayflowWorkflowJobType.SEND_ACKNOWLEDGMENT.value:
+            from app.modules.payflow.services.replies.acknowledgment import (
+                AcknowledgmentService,
+            )
+
+            AcknowledgmentService(self.db).give_up(**(job.payload or {}))
         run = self.db.get(PayflowWorkflowRunModel, job.run_id) if job.run_id else None
         if run is not None and run.status not in _TERMINAL:
             run.status = PayflowWorkflowRunStatus.FAILED.value
@@ -850,11 +864,21 @@ class WorkflowExecutionService:
             )
             .exists()
         )
+        # A person's hold is released by a person only.
+        held = (
+            self.db.query(PayflowWorkflowHoldModel.id)
+            .filter(
+                PayflowWorkflowHoldModel.account_id == PayflowWorkflowRunModel.account_id,
+                PayflowWorkflowHoldModel.released_at.is_(None),
+            )
+            .exists()
+        )
         runs = (
             self.db.query(PayflowWorkflowRunModel)
             .filter(
                 PayflowWorkflowRunModel.status == PayflowWorkflowRunStatus.WAITING.value,
                 ~busy,
+                ~held,
             )
             .order_by(PayflowWorkflowRunModel.updated_at.asc())
             .limit(limit)
@@ -1091,6 +1115,22 @@ class WorkflowExecutionService:
                     self.db.commit()
                     return
 
+        flags = {
+            name: True
+            for name, value in (
+                ("after_human_review", after_human_review),
+                ("after_comm_delay", after_comm_delay),
+            )
+            if value
+        }
+        hold = WorkflowHoldService(self.db).active_hold(account.id)
+        if hold is not None:
+            # A step that already ran must not look like one that still has to.
+            if not self._is_duplicate(run, strategy, step_id, job_id, **flags):
+                self._park_for_hold(run, account, strategy, step_id, hold, job_id=job_id, flags=flags)
+            self.db.commit()
+            return
+
         # Adaptive B5: reassess before every Communication send on adaptive runs.
         if bool(getattr(strategy, "adaptive", True)):
             peek_steps = {
@@ -1131,6 +1171,13 @@ class WorkflowExecutionService:
                     )
                     self.db.commit()
                     return
+                if result.get("reason") == "workflow_hold":  # placed since the check above
+                    hold = WorkflowHoldService(self.db).active_hold(account.id)
+                    self._park_for_hold(
+                        run, account, strategy, step_id, hold, job_id=job_id, flags=flags
+                    )
+                    self.db.commit()
+                    return
                 if result.get("abort_send"):
                     self.log_event(
                         event_type="step_skipped",
@@ -1155,44 +1202,9 @@ class WorkflowExecutionService:
             self._close_deferred_communication(run.id, step_id)
             self._close_awaiting_delivery(run.id, step_id, reason="delivery_report_wait_elapsed")
 
-        # Idempotency: do not re-execute a step that already completed successfully.
-        # Exception: after supervisor approve, re-run the step that was only paused
-        # (communication never sent) — paused_human_review is not a successful send.
-        prior_ok = (
-            self.db.query(PayflowWorkflowStepRunModel)
-            .filter(
-                PayflowWorkflowStepRunModel.run_id == run.id,
-                PayflowWorkflowStepRunModel.step_id == step_id,
-                PayflowWorkflowStepRunModel.status.in_(list(_STEP_DONE_STATUSES)),
-            )
-            .order_by(PayflowWorkflowStepRunModel.id.desc())
-            .first()
-        )
-        if prior_ok is not None:
-            allow_resume = _is_resumable_block(prior_ok) or (
-                after_human_review and prior_ok.status == "paused_human_review"
-            ) or (
-                after_comm_delay
-                and prior_ok.status in {"scheduled", "waiting", "done"}
-                and isinstance(prior_ok.result_json, dict)
-                and (
-                    prior_ok.result_json.get("deferred_send")
-                    or prior_ok.result_json.get("awaiting_delivery_report")
-                )
-            )
-            if not allow_resume:
-                self.log_event(
-                    event_type="step_skipped_duplicate",
-                    message=f"Step {step_id} already {prior_ok.status} — skipping duplicate job",
-                    run_id=run_id,
-                    step_id=step_id,
-                    job_id=job_id,
-                    account_id=account.id,
-                    strategy_id=strategy.id,
-                    level="warn",
-                )
-                self.db.commit()
-                return
+        if self._is_duplicate(run, strategy, step_id, job_id, **flags):
+            self.db.commit()
+            return
 
         block = _account_execution_block_reason(account)
         if block and self._is_closing_outcome(run, strategy, step_id, account):
@@ -1400,6 +1412,20 @@ class WorkflowExecutionService:
                 )
 
             self.db.commit()
+        except WorkflowOnHold:
+            # Placed while this step was being prepared. Undo the preparation and stop here.
+            self.db.rollback()
+            self.db.refresh(run, with_for_update=True)
+            self._park_for_hold(
+                run,
+                account,
+                strategy,
+                step_id,
+                WorkflowHoldService(self.db).active_hold(account.id),
+                job_id=job_id,
+                flags=flags,
+            )
+            self.db.commit()
         except Exception as exc:  # noqa: BLE001
             logger.exception("execute_step failed run=%s step=%s", run_id, step_id)
             step_run.status = "failed"
@@ -1420,6 +1446,112 @@ class WorkflowExecutionService:
             self._notify_step_failed(run, str(exc)[:200])
             self.db.commit()
             raise
+
+    def _is_duplicate(
+        self,
+        run: PayflowWorkflowRunModel,
+        strategy: PayflowStrategyModel,
+        step_id: str,
+        job_id: int | None,
+        *,
+        after_human_review: bool = False,
+        after_comm_delay: bool = False,
+    ) -> bool:
+        """Do not re-execute a step that already completed successfully.
+
+        Exception: after supervisor approve, re-run the step that was only paused
+        (communication never sent) — paused_human_review is not a successful send.
+        """
+        prior_ok = (
+            self.db.query(PayflowWorkflowStepRunModel)
+            .filter(
+                PayflowWorkflowStepRunModel.run_id == run.id,
+                PayflowWorkflowStepRunModel.step_id == step_id,
+                PayflowWorkflowStepRunModel.status.in_(list(_STEP_DONE_STATUSES)),
+            )
+            .order_by(PayflowWorkflowStepRunModel.id.desc())
+            .first()
+        )
+        if prior_ok is not None:
+            allow_resume = _is_resumable_block(prior_ok) or (
+                after_human_review and prior_ok.status == "paused_human_review"
+            ) or (
+                after_comm_delay
+                and prior_ok.status in {"scheduled", "waiting", "done"}
+                and isinstance(prior_ok.result_json, dict)
+                and (
+                    prior_ok.result_json.get("deferred_send")
+                    or prior_ok.result_json.get("awaiting_delivery_report")
+                )
+            )
+            if not allow_resume:
+                self.log_event(
+                    event_type="step_skipped_duplicate",
+                    message=f"Step {step_id} already {prior_ok.status} — skipping duplicate job",
+                    run_id=run.id,
+                    step_id=step_id,
+                    job_id=job_id,
+                    account_id=run.account_id,
+                    strategy_id=strategy.id,
+                    level="warn",
+                )
+                return True
+        return False
+
+    def _park_for_hold(
+        self,
+        run: PayflowWorkflowRunModel,
+        account: PayflowAccountModel,
+        strategy: PayflowStrategyModel,
+        step_id: str,
+        hold: PayflowWorkflowHoldModel | None,
+        *,
+        job_id: int | None,
+        flags: dict[str, bool],
+    ) -> None:
+        """Stop before this step. Resuming runs it, with the same flags."""
+        reason = f"Workflow is on hold — {hold.reason if hold else 'Other'}"
+        self._close_waits_targeting_step(run.id, step_id)
+        if flags.get("after_comm_delay"):
+            self._close_deferred_communication(run.id, step_id)
+            self._close_awaiting_delivery(run.id, step_id, reason="delivery_report_wait_elapsed")
+        step = next(
+            (
+                s
+                for s in self._run_steps(run, strategy)
+                if isinstance(s, dict) and s.get("id") == step_id
+            ),
+            {},
+        )
+        run.status = PayflowWorkflowRunStatus.WAITING.value
+        run.last_error = reason
+        run.current_step_id = step_id
+        account.next_action = reason
+        self.db.add(
+            PayflowWorkflowStepRunModel(
+                run_id=run.id,
+                job_id=job_id,
+                step_id=step_id,
+                kind=step.get("kind") or "",
+                attempt=self._next_attempt(run.id, step_id),
+                status="blocked",
+                started_at=_utcnow(),
+                finished_at=_utcnow(),
+                scheduled_at=_utcnow(),
+                error=reason,
+                result_json={"reason": reason, "workflow_hold": True, "flags": flags},
+            )
+        )
+        self.log_event(
+            event_type="run_blocked",
+            message=reason,
+            level="warn",
+            run_id=run.id,
+            account_id=account.id,
+            strategy_id=strategy.id,
+            job_id=job_id,
+            step_id=step_id,
+        )
 
     def _is_closing_outcome(
         self,
@@ -2889,6 +3021,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -2926,6 +3059,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -2963,6 +3097,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -3232,8 +3367,15 @@ class WorkflowExecutionService:
         limit: int = 200,
         group: bool = True,
         allowed_client_ids: list[int] | None = None,
+        scope: PortfolioScope | None = None,
     ) -> list[dict[str, Any]]:
         q = self.db.query(PayflowWorkflowWorkerLogModel)
+        if scope is not None:
+            log = PayflowWorkflowWorkerLogModel
+            q = q.filter(
+                scope.clause(log.client_id, log.portfolio_id, null_visible=True),
+                scope.account_clause(log.client_id, log.account_id, null_visible=True),
+            )
         if allowed_client_ids is not None:
             if not allowed_client_ids:
                 return []
@@ -3361,8 +3503,15 @@ class WorkflowExecutionService:
         status: str | None = None,
         limit: int = 100,
         allowed_client_ids: list[int] | None = None,
+        scope: PortfolioScope | None = None,
     ) -> list[dict[str, Any]]:
         q = self.db.query(PayflowWorkflowRunModel)
+        if scope is not None:
+            q = q.filter(
+                scope.account_clause(
+                    PayflowWorkflowRunModel.client_id, PayflowWorkflowRunModel.account_id
+                )
+            )
         if allowed_client_ids is not None:
             if not allowed_client_ids:
                 return []

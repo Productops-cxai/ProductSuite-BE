@@ -19,6 +19,7 @@ from app.infrastructure.database.models import (
     UserModel,
 )
 from app.infrastructure.database.session import SessionLocal
+from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.payflow.services.workflow_suggestion.context import load_suggest_scope
 from app.modules.payflow.services.workflow_suggestion.gates import (
     ALL_COVERED_REASON,
@@ -394,6 +395,7 @@ class AiSuggestJobService:
         client_id: int | None = None,
         portfolio_id: int | None = None,
         limit: int = 100,
+        scope: PortfolioScope | None = None,
     ) -> list[dict[str, Any]]:
         q = (
             self.db.query(PayflowAiSuggestJobModel)
@@ -409,6 +411,14 @@ class AiSuggestJobService:
             q = q.filter(PayflowAiSuggestJobModel.client_id == client_id)
         if portfolio_id is not None:
             q = q.filter(PayflowAiSuggestJobModel.portfolio_id == portfolio_id)
+        if scope is not None:
+            q = q.filter(
+                scope.clause(
+                    PayflowAiSuggestJobModel.client_id,
+                    PayflowAiSuggestJobModel.portfolio_id,
+                    null_visible=True,
+                )
+            )
         if search:
             like = f"%{search.strip()}%"
             q = (

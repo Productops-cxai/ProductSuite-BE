@@ -172,7 +172,12 @@ class CommunicationExportService:
         if allowed is not None:
             if not allowed:
                 return []
-            q = q.filter(PayflowCommunicationModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowCommunicationModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).account_clause(
+                    PayflowCommunicationModel.client_id, PayflowCommunicationModel.account_id
+                ),
+            )
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowCommunicationModel.client_id == client_id)

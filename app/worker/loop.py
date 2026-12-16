@@ -143,6 +143,20 @@ def run_maintenance(state: dict) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("hold release sweep failed")
 
+    # Answers that were being sent when a process died: nobody knows whether they went out.
+    try:
+        from app.modules.payflow.services.replies.sending import ReplySendService
+
+        db = SessionLocal()
+        try:
+            stuck = ReplySendService(db).mark_stuck()
+            if stuck:
+                logger.info("replies without a known result: %s", stuck)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001
+        logger.exception("stuck reply sweep failed")
+
     # Adaptive B2: silence / non-conversion timers for open adaptive runs.
     try:
         from app.modules.payflow.services.engagement_service import (
@@ -175,6 +189,18 @@ def run_maintenance(state: dict) -> None:
             db.close()
     except Exception:  # noqa: BLE001
         logger.exception("adaptive decision expiry sweep failed")
+
+    # Reply domains whose test email never came back.
+    try:
+        from app.modules.payflow.services.replies.endpoints import InboundEndpointService
+
+        db = SessionLocal()
+        try:
+            InboundEndpointService(db).expire_tests()
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001
+        logger.exception("reply domain test sweep failed")
 
     # Human reviews held until a date: release the ones that are due.
     try:

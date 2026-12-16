@@ -331,6 +331,7 @@ class ComplianceEvaluationService:
                 raise NotFoundError("Account not found")
             if not self.access.can_see_client(user, account.client_id):
                 raise ForbiddenError("Client access denied")
+            self.access.assert_account_in_scope(user, account)
             data = self.input_for_account(
                 account,
                 channel=channel,
@@ -466,6 +467,7 @@ class ComplianceEvaluationService:
             raise NotFoundError("Account not found")
         if not self.access.can_see_client(user, account.client_id):
             raise ForbiddenError("Client access denied")
+        self.access.assert_account_in_scope(user, account)
         return account
 
     def _serialize_profile(self, account: PayflowAccountModel) -> dict[str, Any]:

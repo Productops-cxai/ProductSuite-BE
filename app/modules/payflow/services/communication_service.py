@@ -32,6 +32,7 @@ from app.infrastructure.sms.twilio_service import (
     truncate_sms_body,
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
+from app.modules.payflow.services.workflow_hold_service import WorkflowHoldService, WorkflowOnHold
 from app.shared.enums import (
     PayflowClientType,
     PayflowCommChannel,
@@ -688,7 +689,12 @@ class PayflowCommunicationService:
         if allowed is not None:
             if not allowed:
                 return self._empty()
-            q = q.filter(PayflowCommunicationModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowCommunicationModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).account_clause(
+                    PayflowCommunicationModel.client_id, PayflowCommunicationModel.account_id
+                ),
+            )
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowCommunicationModel.client_id == client_id)
@@ -837,6 +843,9 @@ class PayflowCommunicationService:
         if not row:
             raise NotFoundError("Communication not found")
         self._assert_view(user, row.client_id)
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Communication not found"
+        )
         # Expired rows stay in DB but are hidden from operational detail views (FR-05).
         if not within_retention(row):
             raise NotFoundError("Communication not found")
@@ -1305,6 +1314,10 @@ class PayflowCommunicationService:
             "communication_code": code,
         }
 
+        # The last moment at which a person's hold can stop a workflow message.
+        if run_id is not None and WorkflowHoldService(self.db).active_hold(account.id):
+            raise WorkflowOnHold()
+
         if channel_norm == "SMS":
             phone = normalize_e164(account.phone_mobile or account.phone_work) or (
                 account.phone_mobile or account.phone_work or ""
@@ -1338,6 +1351,7 @@ class PayflowCommunicationService:
                 email_preference_page_url,
                 email_unsubscribe_one_click_url,
             )
+            from app.modules.payflow.services.replies.addresses import reply_to_for
 
             pref = PayflowEmailPreferenceService(self.db)
             include_unsub = pref.should_include_email_unsubscribe(account)
@@ -1359,6 +1373,9 @@ class PayflowCommunicationService:
                 unsubscribe_url=unsub_page,
                 list_unsubscribe_url=unsub_one_click,
                 api_key=sender_api_key,
+                reply_to=reply_to_for(
+                    self.db, client=account.client, account=account, communication_id=comm.id
+                ),
                 commit=False,
             )
             send_status = log.status
@@ -1565,6 +1582,85 @@ class PayflowCommunicationService:
             )
         return row
 
+    def react_to_complaint(
+        self, account: PayflowAccountModel, row: Any, et: str, *, reference: str | None = None
+    ) -> bool:
+        """Spam report or unsubscribe at the provider. True: another From address took over.
+
+        ``row``: the email it is about. ``reference`` replaces its id where it has none.
+        """
+        switched = False
+        from app.modules.payflow.services.sender_identity_service import (
+            PayflowSenderIdentityService,
+        )
+
+        sender_svc = PayflowSenderIdentityService(self.db)
+        paid = sender_svc.account_has_successful_payment(account.id)
+        # No payment + SendGrid spam/unsub → From failover (keep email_consent).
+        # Paid accounts keep today's global stop.
+        if not paid and et in {
+            "spamreport",
+            "spam",
+            "unsubscribe",
+            "group_unsubscribe",
+        }:
+            failover = sender_svc.apply_from_failover(
+                account=account,
+                blocked_identity_id=row.sender_identity_id,
+                reason=et,
+            )
+            if failover.get("failover"):
+                switched = True
+                row.restriction_reason = (
+                    f"From failover after {et} → {failover.get('active_email')}"
+                )
+                # Do not set email_consent=False — next send uses override From.
+                try:
+                    from app.modules.payflow.services.engagement_service import (
+                        safe_record_engagement_event,
+                    )
+
+                    safe_record_engagement_event(
+                        self.db,
+                        account_id=account.id,
+                        client_id=row.client_id,
+                        event_type="email_from_failover",
+                        source="sendgrid",
+                        communication_id=row.id,
+                        run_id=row.run_id,
+                        dedupe_key=(
+                            f"sendgrid:failover:{reference or row.id}:{et}:"
+                            f"{failover.get('active_identity_id')}"
+                        ),
+                        detail={
+                            "provider_event": et,
+                            "blocked_identity_id": failover.get(
+                                "blocked_identity_id"
+                            ),
+                            "active_identity_id": failover.get(
+                                "active_identity_id"
+                            ),
+                            "active_email": failover.get("active_email"),
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.exception("email_from_failover engagement failed")
+            else:
+                # No alternate From — fall back to global unsub.
+                account.email_consent = False
+                row.restriction_reason = (
+                    f"Provider event: {et} (no alternate From)"
+                )
+                self._record_provider_unsubscribe_event(
+                    account, row, source="provider", provider_event=et
+                )
+        else:
+            account.email_consent = False
+            self._record_provider_unsubscribe_event(
+                account, row, source="provider", provider_event=et
+            )
+        return switched
+
     def apply_provider_event(
         self,
         *,
@@ -1741,75 +1837,7 @@ class PayflowCommunicationService:
             if row.account_id:
                 account = self.db.get(PayflowAccountModel, row.account_id)
                 if account is not None:
-                    from app.modules.payflow.services.sender_identity_service import (
-                        PayflowSenderIdentityService,
-                    )
-
-                    sender_svc = PayflowSenderIdentityService(self.db)
-                    paid = sender_svc.account_has_successful_payment(account.id)
-                    # No payment + SendGrid spam/unsub → From failover (keep email_consent).
-                    # Paid accounts keep today's global stop.
-                    if not paid and et in {
-                        "spamreport",
-                        "spam",
-                        "unsubscribe",
-                        "group_unsubscribe",
-                    }:
-                        failover = sender_svc.apply_from_failover(
-                            account=account,
-                            blocked_identity_id=row.sender_identity_id,
-                            reason=et,
-                        )
-                        if failover.get("failover"):
-                            from_failover_applied = True
-                            row.restriction_reason = (
-                                f"From failover after {et} → {failover.get('active_email')}"
-                            )
-                            # Do not set email_consent=False — next send uses override From.
-                            try:
-                                from app.modules.payflow.services.engagement_service import (
-                                    safe_record_engagement_event,
-                                )
-
-                                safe_record_engagement_event(
-                                    self.db,
-                                    account_id=account.id,
-                                    client_id=row.client_id,
-                                    event_type="email_from_failover",
-                                    source="sendgrid",
-                                    communication_id=row.id,
-                                    run_id=row.run_id,
-                                    dedupe_key=(
-                                        f"sendgrid:failover:{row.id}:{et}:"
-                                        f"{failover.get('active_identity_id')}"
-                                    ),
-                                    detail={
-                                        "provider_event": et,
-                                        "blocked_identity_id": failover.get(
-                                            "blocked_identity_id"
-                                        ),
-                                        "active_identity_id": failover.get(
-                                            "active_identity_id"
-                                        ),
-                                        "active_email": failover.get("active_email"),
-                                    },
-                                )
-                            except Exception:  # noqa: BLE001
-                                logger.exception("email_from_failover engagement failed")
-                        else:
-                            # No alternate From — fall back to global unsub.
-                            account.email_consent = False
-                            row.restriction_reason = (
-                                f"Provider event: {et} (no alternate From)"
-                            )
-                            self._record_provider_unsubscribe_event(
-                                account, row, source="provider", provider_event=et
-                            )
-                    else:
-                        account.email_consent = False
-                        self._record_provider_unsubscribe_event(
-                            account, row, source="provider", provider_event=et
-                        )
+                    from_failover_applied = self.react_to_complaint(account, row, et)
         elif et in {"group_resubscribe", "resubscribe"}:
             # SendGrid / ESP resubscribe — restore email consent only (do not change SMS).
             self._append_json_event(row, "Email Resubscribed", f"Provider event: {et}")
@@ -2129,6 +2157,7 @@ class PayflowCommunicationService:
         ):
             raise ForbiddenError("Send Communications permission required")
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
 
         purpose_norm = (purpose or "Payment Reminder").strip()
         if idempotency_key:
@@ -2225,6 +2254,7 @@ class PayflowCommunicationService:
         ):
             raise ForbiddenError("Send Communications permission required")
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
 
         purpose_norm = (purpose or "Payment Reminder").strip()
         subject_norm = (subject or "Payment reminder").strip()[:500]
@@ -2350,11 +2380,18 @@ class PayflowCommunicationService:
             user, "send_communications", row.client_id
         ):
             raise ForbiddenError("Send Communications permission required")
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Communication not found"
+        )
         if row.status != PayflowCommStatus.FAILED.value:
             raise ValidationAppError("Only failed communications can be resent")
         account = row.account
         if not account:
             raise NotFoundError("Account not found for communication")
+        if row.strategy_id is not None and WorkflowHoldService(self.db).active_hold(account.id):
+            raise ValidationAppError(
+                "This account's workflow is on hold. Resume it before resending a workflow message."
+            )
 
         body = "\n".join(row.body_lines or []) or "Payment reminder"
         key = idempotency_key or f"resend-{row.id}"
@@ -2379,6 +2416,7 @@ class PayflowCommunicationService:
 
     def case_eligibility_snapshot(self, user: UserModel, account: PayflowAccountModel) -> dict[str, Any]:
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
         email_gate = self.evaluate_send_eligibility(account, channel="Email")
         sms_gate = self.evaluate_send_eligibility(account, channel="SMS")
         latest_blocked = (

@@ -219,6 +219,7 @@ class SegmentationConfigService:
             return
         if not self.access.can(user, "create_edit_workflows", client_id):
             raise ForbiddenError("Create / Edit Workflows permission required")
+        self.access.assert_client_wide(user, client_id)
 
     def get_config(self, user: UserModel, client_id: int) -> dict[str, Any]:
         self._assert_view(user, client_id)

@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -967,7 +968,17 @@ class PayflowEmailSubjectAiService:
         if row is None:
             raise NotFoundError("Workflow not found")
         self._assert_can(user, row.client_id, VIEW_WORKFLOWS)
+        if row.portfolio_id is not None and not self.access.portfolio_scope(user).allows(
+            row.client_id, row.portfolio_id
+        ):
+            raise NotFoundError("Workflow not found")
         return row
+
+    def _workflows_in_scope(self, user: UserModel) -> Any:
+        """Workflows of the user's portfolios and client-wide ones."""
+        return self.access.portfolio_scope(user).clause(
+            PayflowStrategyModel.client_id, PayflowStrategyModel.portfolio_id, null_visible=True
+        )
 
     def _assert_can(self, user: UserModel, client_id: int, permission: str) -> None:
         """The user is assigned to the client and holds `permission` for it."""
@@ -978,8 +989,10 @@ class PayflowEmailSubjectAiService:
         if not self.access.can(user, permission, client_id):
             raise ForbiddenError(f"Permission required: {permission}")
 
-    def _assert_manage(self, user: UserModel, client_id: int) -> None:
-        self._assert_can(user, client_id, MANAGE_WORKFLOWS)
+    def _assert_manage(self, user: UserModel, strategy: PayflowStrategyModel) -> None:
+        self._assert_can(user, strategy.client_id, MANAGE_WORKFLOWS)
+        if strategy.portfolio_id is None:
+            self.access.assert_client_wide(user, strategy.client_id)
 
     @staticmethod
     def _step_email(step: dict[str, Any]) -> tuple[str, str] | None:
@@ -1137,7 +1150,7 @@ class PayflowEmailSubjectAiService:
         """Compare each email step of a workflow with the client's comparable templates and store a
         proposal per step. The workflow itself is not changed."""
         strategy = self._strategy(user, strategy_id)
-        self._assert_manage(user, strategy.client_id)
+        self._assert_manage(user, strategy)
         created = self._analyze(strategy, created_by=user.full_name, automatic=False)
         self.db.commit()
         return {
@@ -1246,7 +1259,9 @@ class PayflowEmailSubjectAiService:
         """Every email step of the Active workflows the user can see, measured against comparable
         templates. By default only the under-performing ones. Read-only: no AI, nothing saved."""
         allowed = self.subjects._visible_client_ids(user, VIEW_WORKFLOWS)
-        query = self.db.query(PayflowStrategyModel).filter(PayflowStrategyModel.status == "Active")
+        query = self.db.query(PayflowStrategyModel).filter(
+            PayflowStrategyModel.status == "Active", self._workflows_in_scope(user)
+        )
         if client_id is not None:
             self._assert_can(user, client_id, VIEW_WORKFLOWS)
             query = query.filter(PayflowStrategyModel.client_id == client_id)
@@ -1326,6 +1341,7 @@ class PayflowEmailSubjectAiService:
                     client_id=strategy.client_id,
                     entity_type="email_proposal",
                     entity_id=str(created[0].id),
+                    portfolio_id=strategy.portfolio_id,
                 )
                 self.db.commit()
                 result["workflows"] += 1
@@ -1462,7 +1478,12 @@ class PayflowEmailSubjectAiService:
         query = self.db.query(PayflowMessageProposalModel)
         allowed = self.subjects._visible_client_ids(user, VIEW_WORKFLOWS)
         if allowed is not None:
-            query = query.filter(PayflowMessageProposalModel.client_id.in_(allowed))
+            query = query.filter(
+                PayflowMessageProposalModel.client_id.in_(allowed),
+                PayflowMessageProposalModel.strategy_id.in_(
+                    select(PayflowStrategyModel.id).where(self._workflows_in_scope(user))
+                ),
+            )
         if client_id is not None:
             query = query.filter(PayflowMessageProposalModel.client_id == client_id)
         if strategy_id is not None:
@@ -1498,7 +1519,7 @@ class PayflowEmailSubjectAiService:
         if proposal is None:
             raise NotFoundError("Proposal not found")
         strategy = self._strategy(user, proposal.strategy_id)
-        self._assert_manage(user, strategy.client_id)
+        self._assert_manage(user, strategy)
         if proposal.status != STATUS_PENDING:
             raise ValidationAppError(f"This proposal was already {proposal.status.lower()}")
         action = (action or "").strip().lower()
@@ -1618,6 +1639,7 @@ class PayflowEmailSubjectAiService:
         strategy = self._strategy(user, strategy_id)
         filters = SubjectFilters(
             client_ids=[strategy.client_id],
+            scope=self.access.portfolio_scope(user),
             strategy_id=strategy.id,
             audience=(audience or "").strip() or None,
         )

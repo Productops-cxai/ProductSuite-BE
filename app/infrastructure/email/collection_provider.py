@@ -5,10 +5,12 @@ Credentials stay in env/settings (never frontend). Empty SendGrid + empty SMTP �
 
 from __future__ import annotations
 
+import base64
 import html
 import logging
 import re
 import smtplib
+from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any, Optional
@@ -22,10 +24,25 @@ from app.infrastructure.database.models import EmailLogModel
 
 logger = logging.getLogger("app.email.collection")
 
+# Start of the error when the request went out but no answer came: it may have been sent.
+NO_ANSWER = "no_answer"
+
+
+def outcome_unknown(error: str | None) -> bool:
+    return (error or "").startswith(NO_ANSWER)
+
+
 # http(s) URLs in plain body → used for scrubbing + optional linkify fallback.
 _URL_RE = re.compile(r"(https?://[^\s<>\"']+)", re.IGNORECASE)
 # Lines that are only a URL (optional trailing punctuation).
 _BARE_URL_LINE_RE = re.compile(r"^\s*https?://\S+\s*$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class EmailAttachment:
+    filename: str
+    content_type: str
+    content: bytes
 
 
 def scrub_action_urls_from_body(body: str, action_link: str | None = None) -> str:
@@ -133,8 +150,12 @@ def build_email_html(
     balance: float | int | None = None,
     email_type: str = "collection_workflow",
     unsubscribe_url: str | None = None,
+    content_html: str | None = None,
 ) -> str:
-    """Branded HTML for collection (and other) emails — CTA button, no raw URL in body."""
+    """Branded HTML for collection (and other) emails — CTA button, no raw URL in body.
+
+    ``content_html``: ready (already escaped) content to show instead of ``body``.
+    """
     brand = (from_name or settings.SENDGRID_FROM_NAME or "PayFlow").strip()
     cta = _cta_label_for_type(email_type)
     visible = scrub_action_urls_from_body(body, action_link)
@@ -148,7 +169,7 @@ def build_email_html(
 
     balance_label = _format_balance(balance)
     primary = "#2563eb"  # Matches PayFlow primary used in the app preview
-    paragraphs = _paragraphs_html(visible)
+    paragraphs = content_html if content_html is not None else _paragraphs_html(visible)
 
     header_sub = html.escape((subject or "").strip(), quote=False)
     header_brand = html.escape(brand, quote=False)
@@ -291,6 +312,9 @@ def _send_via_sendgrid(
     custom_args: dict[str, str] | None,
     list_unsubscribe_url: str | None = None,
     api_key: str | None = None,
+    reply_to: str | None = None,
+    headers: dict[str, str] | None = None,
+    attachments: list[EmailAttachment] | None = None,
 ) -> tuple[bool, str | None, str | None]:
     personalization: dict[str, Any] = {"to": [{"email": to_email}]}
     if custom_args:
@@ -309,12 +333,25 @@ def _send_via_sendgrid(
             "open_tracking": {"enable": True},
         },
     }
+    extra_headers = dict(headers or {})
     if list_unsubscribe_url:
         # RFC 8058 one-click — Gmail/Yahoo show Unsubscribe in the header chrome.
-        payload["headers"] = {
-            "List-Unsubscribe": f"<{list_unsubscribe_url}>",
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        }
+        extra_headers["List-Unsubscribe"] = f"<{list_unsubscribe_url}>"
+        extra_headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    if extra_headers:
+        payload["headers"] = extra_headers
+    if reply_to:
+        payload["reply_to"] = {"email": reply_to}
+    if attachments:
+        payload["attachments"] = [
+            {
+                "content": base64.b64encode(file.content).decode("ascii"),
+                "filename": file.filename,
+                "type": file.content_type,
+                "disposition": "attachment",
+            }
+            for file in attachments
+        ]
     key = (api_key or settings.SENDGRID_API_KEY or "").strip()
     if not key:
         return False, "sendgrid_api_key_missing", None
@@ -331,8 +368,14 @@ def _send_via_sendgrid(
         if resp.status_code in (200, 202):
             return True, None, resp.headers.get("X-Message-Id")
         return False, f"sendgrid_http_{resp.status_code}: {resp.text[:400]}", None
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+        logger.exception("SendGrid could not be reached")
+        return False, str(exc)[:500], None
+    except httpx.TransportError as exc:
+        logger.exception("SendGrid did not answer")
+        return False, f"{NO_ANSWER}: {exc}"[:500], None
     except Exception as exc:  # noqa: BLE001
-        logger.exception("SendGrid collection send failed to=%s", to_email)
+        logger.exception("SendGrid collection send failed")
         return False, str(exc)[:500], None
 
 
@@ -345,6 +388,9 @@ def _send_via_smtp(
     from_email: str,
     from_name: str,
     list_unsubscribe_url: str | None = None,
+    reply_to: str | None = None,
+    headers: dict[str, str] | None = None,
+    attachments: list[EmailAttachment] | None = None,
 ) -> tuple[bool, str | None, str | None]:
     host = settings.SMTP_HOST.strip()
     port = int(settings.SMTP_PORT or 587)
@@ -352,11 +398,21 @@ def _send_via_smtp(
     msg["Subject"] = subject
     msg["From"] = formataddr((from_name, from_email))
     msg["To"] = to_email
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    for name, value in (headers or {}).items():
+        msg[name] = value
     if list_unsubscribe_url:
         msg["List-Unsubscribe"] = f"<{list_unsubscribe_url}>"
         msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     msg.set_content(plain_body)
     msg.add_alternative(html_body, subtype="html")
+    for file in attachments or []:
+        maintype, _, subtype = file.content_type.partition("/")
+        msg.add_attachment(
+            file.content, maintype=maintype, subtype=subtype, filename=file.filename
+        )
+    handed_over = False
     try:
         with smtplib.SMTP(host, port, timeout=20) as smtp:
             if settings.SMTP_USE_TLS:
@@ -365,11 +421,14 @@ def _send_via_smtp(
             password = settings.SMTP_PASSWORD or ""
             if user:
                 smtp.login(user, password)
+            handed_over = True
             smtp.send_message(msg)
         # SMTP has no stable message id — synthesize a log-scoped id later.
         return True, None, None
     except Exception as exc:  # noqa: BLE001
-        logger.exception("SMTP collection send failed to=%s", to_email)
+        logger.exception("SMTP collection send failed")
+        if handed_over and isinstance(exc, (TimeoutError, smtplib.SMTPServerDisconnected)):
+            return False, f"{NO_ANSWER}: {exc}"[:500], None
         return False, str(exc)[:500], None
 
 
@@ -389,6 +448,10 @@ def send_collection_email(
     unsubscribe_url: str | None = None,
     list_unsubscribe_url: str | None = None,
     api_key: str | None = None,
+    reply_to: str | None = None,
+    headers: dict[str, str] | None = None,
+    attachments: list[EmailAttachment] | None = None,
+    html_body: str | None = None,
     commit: bool = True,
 ) -> EmailLogModel:
     """Send collection email via SendGrid (if configured) else SMTP else log-only.
@@ -404,6 +467,9 @@ def send_collection_email(
 
     ``api_key`` — optional per-client SendGrid key; when set, SendGrid is used even if
     platform SENDGRID_* is empty.
+
+    ``html_body`` — ready, escaped content of a conversation email. It goes in the branded
+    layout as it is, and ``body`` is sent unchanged as its text version.
     """
     resolved_from, resolved_name = _resolve_from(from_email=from_email, from_name=from_name)
     client_key = (api_key or "").strip() or None
@@ -416,12 +482,14 @@ def send_collection_email(
         body = "Payment reminder"
 
     cta_label = _cta_label_for_type(email_type)
-    plain_body = _plain_body_for_send(
-        body,
-        action_link=action_link,
-        cta_label=cta_label,
-        unsubscribe_url=unsubscribe_url,
-    )
+    plain_body = body
+    if html_body is None:
+        plain_body = _plain_body_for_send(
+            body,
+            action_link=action_link,
+            cta_label=cta_label,
+            unsubscribe_url=unsubscribe_url,
+        )
     html_body = build_email_html(
         body,
         subject=subject,
@@ -431,7 +499,9 @@ def send_collection_email(
         balance=balance,
         email_type=email_type,
         unsubscribe_url=unsubscribe_url,
+        content_html=html_body,
     )
+    extras = {"reply_to": reply_to, "headers": headers, "attachments": attachments}
 
     if provider == "sendgrid":
         ok, err, provider_id = _send_via_sendgrid(
@@ -444,6 +514,7 @@ def send_collection_email(
             custom_args=custom_args,
             list_unsubscribe_url=list_unsubscribe_url,
             api_key=client_key,
+            **extras,
         )
         status = "sent" if ok else "failed"
     elif provider == "smtp":
@@ -455,6 +526,7 @@ def send_collection_email(
             from_email=resolved_from,
             from_name=resolved_name,
             list_unsubscribe_url=list_unsubscribe_url,
+            **extras,
         )
         status = "sent" if ok else "failed"
         if ok and not provider_id:
@@ -490,11 +562,10 @@ def send_collection_email(
     else:
         db.flush()
     logger.info(
-        "COLLECTION_EMAIL %s provider=%s id=%s to=%s type=%s from=%s",
+        "COLLECTION_EMAIL %s provider=%s id=%s type=%s from=%s",
         status,
         provider,
         row.id,
-        to_email,
         email_type,
         resolved_from,
     )

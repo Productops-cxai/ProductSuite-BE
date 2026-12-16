@@ -142,6 +142,7 @@ class ComplianceOverrideService:
             raise NotFoundError("Account not found")
         if not self.access.can_see_client(user, account.client_id):
             raise ForbiddenError("Client access denied")
+        self.access.assert_account_in_scope(user, account)
         return account
 
     def _can_request(self, user: UserModel, client_id: int) -> bool:
@@ -281,6 +282,9 @@ class ComplianceOverrideService:
             raise NotFoundError("Override not found")
         if not self.access.can_see_client(user, row.client_id):
             raise ForbiddenError("Client access denied")
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Override not found"
+        )
         rule = self.db.get(PayflowComplianceRuleModel, row.rule_id)
         if not rule:
             raise NotFoundError("Compliance rule not found")
@@ -335,6 +339,9 @@ class ComplianceOverrideService:
             raise NotFoundError("Override not found")
         if not self.access.can_see_client(user, row.client_id):
             raise ForbiddenError("Client access denied")
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Override not found"
+        )
         rule = self.db.get(PayflowComplianceRuleModel, row.rule_id)
         policy = (rule.override_policy or POLICY_NOT_PERMITTED).strip() if rule else POLICY_NOT_PERMITTED
         if not self._can_approve(user, policy or POLICY_NOT_PERMITTED, row.client_id):

@@ -165,7 +165,12 @@ class PayflowAccountService:
         if allowed is not None:
             if not allowed:
                 return empty
-            q = q.filter(PayflowAccountModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowAccountModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).clause(
+                    PayflowAccountModel.client_id, PayflowAccountModel.portfolio_id
+                ),
+            )
         if client_id is not None:
             self._assert_account_permission(user, client_id)
             q = q.filter(PayflowAccountModel.client_id == client_id)
@@ -249,7 +254,10 @@ class PayflowAccountService:
         if not row:
             raise NotFoundError("Account not found")
         self._assert_account_permission(user, row.client_id)
-        return self._serialize(row)
+        self.access.assert_account_in_scope(user, row)
+        from app.modules.payflow.services.replies.queries import ReplyQueries
+
+        return {**self._serialize(row), **ReplyQueries(self.db).case_fields(user, row)}
 
     def _empty_intake(self) -> dict[str, Any]:
         return {

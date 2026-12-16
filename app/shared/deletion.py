@@ -187,6 +187,10 @@ def purge_user_identity(
         related.append(related_item("notification", note.id, note.title))
         db.delete(note)
 
+    from app.modules.payflow.services.replies.cleanup import forget_user
+
+    forget_user(db, user)
+
     logs = db.query(EmailLogModel).filter(EmailLogModel.related_user_id == user.id).all()
     for log in logs:
         log.related_user_id = None
