@@ -688,7 +688,12 @@ class PayflowCommunicationService:
         if allowed is not None:
             if not allowed:
                 return self._empty()
-            q = q.filter(PayflowCommunicationModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowCommunicationModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).account_clause(
+                    PayflowCommunicationModel.client_id, PayflowCommunicationModel.account_id
+                ),
+            )
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowCommunicationModel.client_id == client_id)
@@ -837,6 +842,9 @@ class PayflowCommunicationService:
         if not row:
             raise NotFoundError("Communication not found")
         self._assert_view(user, row.client_id)
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Communication not found"
+        )
         # Expired rows stay in DB but are hidden from operational detail views (FR-05).
         if not within_retention(row):
             raise NotFoundError("Communication not found")
@@ -2129,6 +2137,7 @@ class PayflowCommunicationService:
         ):
             raise ForbiddenError("Send Communications permission required")
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
 
         purpose_norm = (purpose or "Payment Reminder").strip()
         if idempotency_key:
@@ -2225,6 +2234,7 @@ class PayflowCommunicationService:
         ):
             raise ForbiddenError("Send Communications permission required")
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
 
         purpose_norm = (purpose or "Payment Reminder").strip()
         subject_norm = (subject or "Payment reminder").strip()[:500]
@@ -2350,6 +2360,9 @@ class PayflowCommunicationService:
             user, "send_communications", row.client_id
         ):
             raise ForbiddenError("Send Communications permission required")
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Communication not found"
+        )
         if row.status != PayflowCommStatus.FAILED.value:
             raise ValidationAppError("Only failed communications can be resent")
         account = row.account
@@ -2379,6 +2392,7 @@ class PayflowCommunicationService:
 
     def case_eligibility_snapshot(self, user: UserModel, account: PayflowAccountModel) -> dict[str, Any]:
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
         email_gate = self.evaluate_send_eligibility(account, channel="Email")
         sms_gate = self.evaluate_send_eligibility(account, channel="SMS")
         latest_blocked = (

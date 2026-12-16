@@ -1698,8 +1698,16 @@ class PayflowUserClientAssignmentModel(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+    # False = every portfolio of the client. True = only ``portfolios`` (none = nothing).
+    portfolio_restricted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     membership = relationship("PayflowUserMembershipModel", back_populates="client_assignments")
     client = relationship("PayflowClientModel", back_populates="assignments")
+    portfolios = relationship(
+        "PayflowUserPortfolioAssignmentModel",
+        back_populates="assignment",
+        cascade="all, delete-orphan",
+    )
     permissions = relationship(
         "PayflowUserClientPermissionModel",
         back_populates="assignment",
@@ -1838,6 +1846,8 @@ class PayflowNotificationModel(Base):
     client_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("payflow_clients.id"), nullable=True, index=True
     )
+    # The account it is about, so it can follow portfolio access. Empty on older rows.
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -2370,6 +2380,11 @@ class PayflowSegmentationConfigVersionModel(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
 
+
+# Customer replies (own module; imported here so create_all sees the tables)
+from app.infrastructure.database.models.replies import (  # noqa: E402,F401
+    PayflowUserPortfolioAssignmentModel,
+)
 
 # Backward-compatible aliases
 # ---------------------------------------------------------------------------

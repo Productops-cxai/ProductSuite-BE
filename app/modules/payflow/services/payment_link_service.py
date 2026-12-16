@@ -134,8 +134,8 @@ class PayflowPaymentLinkService:
             "events": list(row.events or []),
             "created_at": row.created_at,
             "updated_at": row.updated_at,
-            "is_usable": row.status == PayflowPaymentLinkStatus.ACTIVE.value
-            and row.expires_at > _utcnow(),
+            # A link past its expiry was marked Expired above.
+            "is_usable": row.status == PayflowPaymentLinkStatus.ACTIVE.value,
         }
 
     def ensure_active_link(
@@ -204,6 +204,7 @@ class PayflowPaymentLinkService:
         if not account:
             raise NotFoundError("Account not found")
         self._assert_case_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
         rows = (
             self.db.query(PayflowPaymentLinkModel)
             .options(
@@ -238,6 +239,9 @@ class PayflowPaymentLinkService:
         if not row:
             raise NotFoundError("Payment link not found")
         self._assert_case_view(user, row.client_id)
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Payment link not found"
+        )
         self._refresh_expiry(row)
         self.db.flush()
         return self.serialize(row)
@@ -253,6 +257,9 @@ class PayflowPaymentLinkService:
             # Allow revoke with same permission used for outbound send / ops.
             if not self.access.can(user, "view_collection_cases", row.client_id):
                 raise ForbiddenError("Not authorized to revoke payment links")
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Payment link not found"
+        )
         self._refresh_expiry(row)
         if row.status in {
             PayflowPaymentLinkStatus.REVOKED.value,

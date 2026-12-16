@@ -30,6 +30,7 @@ class PlatformRole(str, Enum):
 class PayflowRoleCode(str, Enum):
     OPERATIONS_ADMIN = "operations_admin"
     SUPERVISOR = "supervisor"
+    COLLECTION_AGENT = "collection_agent"
 
 
 class PayflowRoleScope(str, Enum):

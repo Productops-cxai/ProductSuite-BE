@@ -76,6 +76,21 @@ def require_payflow_any_permission(*permissions: str) -> Callable:
     return _dep
 
 
+def _require_import(permission: str) -> Callable:
+    """An import file reaches every portfolio, so it is not for users limited to some of them."""
+    allowed = require_payflow_permission(permission)
+
+    def _dep(user: Annotated[UserModel, Depends(allowed)], db: DbSession) -> UserModel:
+        if AccessContextService(db).portfolio_scope(user).restricted_clients:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your access covers only some portfolios",
+            )
+        return user
+
+    return _dep
+
+
 PayflowOpsAdmin = Annotated[UserModel, Depends(require_payflow_operations_admin)]
 PayflowManageUsers = Annotated[UserModel, Depends(require_payflow_permission("manage_users"))]
 PayflowManageIntegrations = Annotated[
@@ -84,8 +99,8 @@ PayflowManageIntegrations = Annotated[
 PayflowCreateClient = Annotated[UserModel, Depends(require_payflow_permission("create_client"))]
 PayflowEditClient = Annotated[UserModel, Depends(require_payflow_permission("edit_client"))]
 PayflowDeleteClient = Annotated[UserModel, Depends(require_payflow_permission("delete_client"))]
-PayflowImportClients = Annotated[UserModel, Depends(require_payflow_permission("import_clients"))]
-PayflowImportAccounts = Annotated[UserModel, Depends(require_payflow_permission("import_accounts"))]
+PayflowImportClients = Annotated[UserModel, Depends(_require_import("import_clients"))]
+PayflowImportAccounts = Annotated[UserModel, Depends(_require_import("import_accounts"))]
 PayflowViewImports = Annotated[
     UserModel,
     Depends(require_payflow_any_permission("import_clients", "import_accounts")),

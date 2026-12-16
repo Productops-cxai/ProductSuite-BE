@@ -26,6 +26,7 @@ from app.infrastructure.database.models import (
     PayflowWorkflowWorkerLogModel,
 )
 from app.modules.payflow.services.communication_service import PayflowCommunicationService
+from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.payflow.services.rule_runtime_service import RuleRuntimeService
 from app.modules.payflow.services.strategy_service import MESSAGE_TEMPLATES
 from app.modules.payflow.services.workflow_condition_runtime import (
@@ -480,6 +481,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 dedupe=True,
             )
         except Exception:  # noqa: BLE001
@@ -2889,6 +2891,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -2926,6 +2929,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -2963,6 +2967,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -3232,8 +3237,15 @@ class WorkflowExecutionService:
         limit: int = 200,
         group: bool = True,
         allowed_client_ids: list[int] | None = None,
+        scope: PortfolioScope | None = None,
     ) -> list[dict[str, Any]]:
         q = self.db.query(PayflowWorkflowWorkerLogModel)
+        if scope is not None:
+            log = PayflowWorkflowWorkerLogModel
+            q = q.filter(
+                scope.clause(log.client_id, log.portfolio_id, null_visible=True),
+                scope.account_clause(log.client_id, log.account_id, null_visible=True),
+            )
         if allowed_client_ids is not None:
             if not allowed_client_ids:
                 return []
@@ -3361,8 +3373,15 @@ class WorkflowExecutionService:
         status: str | None = None,
         limit: int = 100,
         allowed_client_ids: list[int] | None = None,
+        scope: PortfolioScope | None = None,
     ) -> list[dict[str, Any]]:
         q = self.db.query(PayflowWorkflowRunModel)
+        if scope is not None:
+            q = q.filter(
+                scope.account_clause(
+                    PayflowWorkflowRunModel.client_id, PayflowWorkflowRunModel.account_id
+                )
+            )
         if allowed_client_ids is not None:
             if not allowed_client_ids:
                 return []

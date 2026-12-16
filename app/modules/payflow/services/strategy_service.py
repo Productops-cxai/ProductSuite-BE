@@ -984,12 +984,27 @@ class PayflowStrategyService:
         if not self.access.can(user, "view_workflows", client_id):
             raise ForbiddenError("View Workflows permission required")
 
-    def _assert_manage(self, user: UserModel, client_id: int) -> None:
+    def _assert_in_scope(self, user: UserModel, row: PayflowStrategyModel) -> None:
+        """A workflow of another portfolio does not exist for this user; a client-wide one does."""
+        if row.portfolio_id is not None and not self.access.portfolio_scope(user).allows(
+            row.client_id, row.portfolio_id
+        ):
+            raise NotFoundError("Strategy not found")
+
+    def _assert_portfolio(self, user: UserModel, client_id: int, portfolio_id: int | None) -> None:
+        """``portfolio_id`` None is the whole client: not for a user limited to portfolios."""
+        if portfolio_id is None:
+            self.access.assert_client_wide(user, client_id)
+        elif not self.access.portfolio_scope(user).allows(client_id, portfolio_id):
+            raise NotFoundError("Portfolio not found")
+
+    def _assert_manage(self, user: UserModel, client_id: int, portfolio_id: int | None) -> None:
         self._assert_view(user, client_id)
         if self.access.is_operations_admin(user):
             return
         if not self.access.can(user, "create_edit_workflows", client_id):
             raise ForbiddenError("Create / Edit Workflows permission required")
+        self._assert_portfolio(user, client_id, portfolio_id)
 
     @staticmethod
     def _version_row_to_dict(ver: PayflowStrategyVersionModel) -> dict[str, Any]:
@@ -1220,7 +1235,14 @@ class PayflowStrategyService:
         if allowed is not None:
             if not allowed:
                 return self._empty()
-            q = q.filter(PayflowStrategyModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowStrategyModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).clause(
+                    PayflowStrategyModel.client_id,
+                    PayflowStrategyModel.portfolio_id,
+                    null_visible=True,
+                ),
+            )
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowStrategyModel.client_id == client_id)
@@ -1264,6 +1286,7 @@ class PayflowStrategyService:
     def get_strategy(self, user: UserModel, strategy_id: int) -> dict[str, Any]:
         row = self._get_row(strategy_id)
         self._assert_view(user, row.client_id)
+        self._assert_in_scope(user, row)
         return self._serialize(row)
 
     def create_strategy(
@@ -1289,7 +1312,7 @@ class PayflowStrategyService:
         if client_id is None:
             raise ValidationAppError("Client is required")
         client_id = int(client_id)
-        self._assert_manage(user, client_id)
+        self._assert_manage(user, client_id, int(payload.get("portfolio_id") or 0) or None)
         client = (
             self.db.query(PayflowClientModel).filter(PayflowClientModel.id == client_id).first()
         )
@@ -1421,7 +1444,7 @@ class PayflowStrategyService:
 
     def begin_review(self, user: UserModel, strategy_id: int) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
         if row.status != PayflowStrategyStatus.AI_PROPOSED.value:
             raise ValidationAppError("Only AI Proposed workflows can begin review this way")
@@ -1445,7 +1468,7 @@ class PayflowStrategyService:
         self, user: UserModel, strategy_id: int, payload: dict[str, Any]
     ) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
 
         # Adaptive-only toggle: any status except Rejected, no re-review.
@@ -1637,7 +1660,7 @@ class PayflowStrategyService:
         `ai_context`: the workflow's new ai_context lines (e.g. an updated "Languages" line); None = unchanged.
         """
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
         before = {step.get("id"): step for step in row.steps or []}
         written = [
@@ -1674,7 +1697,7 @@ class PayflowStrategyService:
 
     def save_draft(self, user: UserModel, strategy_id: int) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
 
         if row.status in {
@@ -1724,7 +1747,7 @@ class PayflowStrategyService:
 
     def submit_review(self, user: UserModel, strategy_id: int) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
         if row.status != PayflowStrategyStatus.DRAFT.value:
             raise ValidationAppError("Only Draft workflows can be submitted for review")
@@ -1750,7 +1773,7 @@ class PayflowStrategyService:
 
     def approve(self, user: UserModel, strategy_id: int, *, note: str | None = None) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
         # Reviewer can approve from AI Proposed or Under Review; Active still requires a separate activate.
         if row.status not in {
@@ -1792,7 +1815,7 @@ class PayflowStrategyService:
 
     def reject(self, user: UserModel, strategy_id: int, *, note: str | None = None) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         # Lovable: Reject / Request Regeneration is available for AI workflows in any
         # reviewable state including Active (returns to AI Proposed for regeneration).
         if row.status == PayflowStrategyStatus.REJECTED.value:
@@ -1860,7 +1883,7 @@ class PayflowStrategyService:
         self, user: UserModel, strategy_id: int, *, note: str | None = None
     ) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
         if row.status in {
             PayflowStrategyStatus.AI_PROPOSED.value,
@@ -1911,7 +1934,7 @@ class PayflowStrategyService:
 
     def deactivate(self, user: UserModel, strategy_id: int) -> dict[str, Any]:
         row = self._get_row(strategy_id)
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row.client_id, row.portfolio_id)
         self._assert_open(row)
         if row.status != PayflowStrategyStatus.ACTIVE.value:
             raise ValidationAppError("Only Active workflows can be deactivated")
@@ -1990,6 +2013,7 @@ class PayflowStrategyService:
                 strategy_id=row.id,
                 strategy_name=row.name,
                 client_id=row.client_id,
+                portfolio_id=row.portfolio_id,
                 actor_user_id=user.id,
                 send_mail=False,
             )

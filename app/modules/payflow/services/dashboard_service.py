@@ -199,6 +199,7 @@ class PayflowDashboardService:
         if allowed is not None and not allowed:
             return self._empty(user)
 
+        scope = self.access.portfolio_scope(user)
         clients_q = self.db.query(PayflowClientModel)
         accounts_q = self.db.query(PayflowAccountModel).options(
             joinedload(PayflowAccountModel.client),
@@ -217,6 +218,19 @@ class PayflowDashboardService:
             accounts_q = accounts_q.filter(PayflowAccountModel.client_id.in_(allowed))
             reviews_q = reviews_q.filter(PayflowHumanReviewModel.client_id.in_(allowed))
             comms_q = comms_q.filter(PayflowCommunicationModel.client_id.in_(allowed))
+            accounts_q = accounts_q.filter(
+                scope.clause(PayflowAccountModel.client_id, PayflowAccountModel.portfolio_id)
+            )
+            reviews_q = reviews_q.filter(
+                scope.account_clause(
+                    PayflowHumanReviewModel.client_id, PayflowHumanReviewModel.account_id
+                )
+            )
+            comms_q = comms_q.filter(
+                scope.account_clause(
+                    PayflowCommunicationModel.client_id, PayflowCommunicationModel.account_id
+                )
+            )
 
         # Full filter catalogs (never shrink when a filter is applied).
         catalog_clients = clients_q.order_by(PayflowClientModel.name.asc()).all()
@@ -289,7 +303,12 @@ class PayflowDashboardService:
         failed_comms = sum(1 for c in comms if c.status == PayflowCommStatus.FAILED.value)
         open_exceptions_q = self.db.query(PayflowOperationalExceptionModel).filter(
             PayflowOperationalExceptionModel.status
-            == PayflowOperationalExceptionStatus.OPEN.value
+            == PayflowOperationalExceptionStatus.OPEN.value,
+            scope.account_clause(
+                PayflowOperationalExceptionModel.client_id,
+                PayflowOperationalExceptionModel.account_id,
+                null_visible=True,
+            ),
         )
         if client_id is not None:
             open_exceptions_q = open_exceptions_q.filter(
@@ -312,9 +331,15 @@ class PayflowDashboardService:
         account_ids = [a.id for a in accounts]
         client_ids_scope = [c.id for c in clients]
 
-        attempts_q = self.db.query(PayflowPaymentAttemptModel)
-        txns_q = self.db.query(PayflowPaymentTransactionModel)
-        plans_q = self.db.query(PayflowPaymentPlanModel)
+        # Limited here too: with no accounts in view the filter below falls back to the client.
+        attempts_q, txns_q, plans_q = (
+            self.db.query(model).filter(scope.account_clause(model.client_id, model.account_id))
+            for model in (
+                PayflowPaymentAttemptModel,
+                PayflowPaymentTransactionModel,
+                PayflowPaymentPlanModel,
+            )
+        )
         if account_ids:
             attempts_q = attempts_q.filter(PayflowPaymentAttemptModel.account_id.in_(account_ids))
             txns_q = txns_q.filter(PayflowPaymentTransactionModel.account_id.in_(account_ids))

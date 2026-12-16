@@ -41,7 +41,8 @@ class PayflowOperationalExceptionService:
         if not self.access.can(user, "view_operational_exceptions", client_id):
             raise ForbiddenError("View Operational Exceptions permission required")
 
-    def _assert_manage(self, user: UserModel, client_id: int | None) -> None:
+    def _assert_manage(self, user: UserModel, row: PayflowOperationalExceptionModel) -> None:
+        client_id = row.client_id
         if self.access.is_operations_admin(user):
             return
         self._assert_view(user, client_id)
@@ -49,6 +50,11 @@ class PayflowOperationalExceptionService:
             user, "manage_operational_exceptions", client_id
         ):
             raise ForbiddenError("Acknowledge / Resolve Exceptions permission required")
+        if row.account_id is None:
+            self.access.assert_client_wide(user, client_id)
+        self.access.assert_record_in_scope(
+            user, client_id, row.account_id, "Operational exception not found"
+        )
 
     def _serialize(self, row: PayflowOperationalExceptionModel) -> dict[str, Any]:
         client = row.client
@@ -182,6 +188,7 @@ class PayflowOperationalExceptionService:
                     client_id=client_id,
                     entity_type="operational_exception",
                     entity_id=str(row.id),
+                    account_id=account_id,
                     send_mail=False,
                     dedupe=True,
                 )
@@ -211,7 +218,14 @@ class PayflowOperationalExceptionService:
         if allowed is not None:
             if not allowed:
                 return self._empty()
-            q = q.filter(PayflowOperationalExceptionModel.client_id.in_(allowed))
+            q = q.filter(
+                PayflowOperationalExceptionModel.client_id.in_(allowed),
+                self.access.portfolio_scope(user).account_clause(
+                    PayflowOperationalExceptionModel.client_id,
+                    PayflowOperationalExceptionModel.account_id,
+                    null_visible=True,
+                ),
+            )
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowOperationalExceptionModel.client_id == client_id)
@@ -263,13 +277,16 @@ class PayflowOperationalExceptionService:
         if not row:
             raise NotFoundError("Operational exception not found")
         self._assert_view(user, row.client_id)
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Operational exception not found"
+        )
         return self._serialize(row)
 
     def acknowledge(self, user: UserModel, exception_id: int) -> dict[str, Any]:
         row = self.db.get(PayflowOperationalExceptionModel, exception_id)
         if not row:
             raise NotFoundError("Operational exception not found")
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row)
         if row.status == PayflowOperationalExceptionStatus.RESOLVED.value:
             raise ValidationAppError("Resolved exceptions cannot be acknowledged")
         if row.status == PayflowOperationalExceptionStatus.OPEN.value:
@@ -286,7 +303,7 @@ class PayflowOperationalExceptionService:
         row = self.db.get(PayflowOperationalExceptionModel, exception_id)
         if not row:
             raise NotFoundError("Operational exception not found")
-        self._assert_manage(user, row.client_id)
+        self._assert_manage(user, row)
         if row.status == PayflowOperationalExceptionStatus.RESOLVED.value:
             return self.get_exception(user, exception_id)
         if row.status == PayflowOperationalExceptionStatus.OPEN.value:

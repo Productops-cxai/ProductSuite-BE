@@ -5,15 +5,18 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.exceptions import ForbiddenError
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.infrastructure.database.models import (
     NavigationSectionModel,
+    PayflowAccountModel,
+    PayflowRoleModel,
     PayflowRolePermissionModel,
     PayflowUserClientAssignmentModel,
     PayflowUserClientPermissionModel,
     PayflowUserMembershipModel,
     UserModel,
 )
+from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.platform.services.entitlement_service import has_product_access
 from app.shared.enums import PayflowRoleCode, PayflowRoleScope
 
@@ -117,6 +120,69 @@ class AccessContextService:
             role.scope == PayflowRoleScope.PLATFORM_WIDE.value
             or role.code == PayflowRoleCode.OPERATIONS_ADMIN.value
         )
+
+    # ------------------------------------------------------------------ portfolios
+    def portfolio_scope(self, user: UserModel) -> PortfolioScope:
+        """Portfolio limits of this user. Platform-wide roles have none."""
+        if self.is_operations_admin(user):
+            return PortfolioScope()
+        rows = (
+            self.db.query(PayflowUserClientAssignmentModel)
+            .join(PayflowUserMembershipModel)
+            .options(joinedload(PayflowUserClientAssignmentModel.portfolios))
+            .filter(
+                PayflowUserMembershipModel.user_id == user.id,
+                PayflowUserClientAssignmentModel.portfolio_restricted.is_(True),
+            )
+            .all()
+        )
+        return PortfolioScope(
+            {a.client_id: frozenset(p.portfolio_id for p in a.portfolios) for a in rows}
+        )
+
+    def assert_account_in_scope(self, user: UserModel, account: PayflowAccountModel) -> None:
+        """404, not 403: the user must not learn that the account exists."""
+        if not self.portfolio_scope(user).allows(account.client_id, account.portfolio_id):
+            raise NotFoundError("Account not found")
+
+    def assert_record_in_scope(
+        self, user: UserModel, client_id: int | None, account_id: int | None, message: str
+    ) -> None:
+        """Same for a record of an account. A record without an account is client-wide."""
+        scope = self.portfolio_scope(user)
+        if account_id is None or not scope.is_restricted(client_id):
+            return
+        account = self.db.get(PayflowAccountModel, account_id)
+        if not account or not scope.allows(account.client_id, account.portfolio_id):
+            raise NotFoundError(message)
+
+    def assert_client_wide(self, user: UserModel, client_id: int) -> None:
+        """Changes that touch the whole client are not for users limited to some portfolios."""
+        if self.portfolio_scope(user).is_restricted(client_id):
+            raise ForbiddenError("Your access covers only some portfolios of this client")
+
+    def user_ids_outside_portfolio(self, client_id: int, portfolio_id: int | None) -> set[UUID]:
+        """Users limited to other portfolios of this client."""
+        rows = (
+            self.db.query(PayflowUserClientAssignmentModel)
+            .join(PayflowUserMembershipModel)
+            .join(PayflowRoleModel)
+            .options(
+                joinedload(PayflowUserClientAssignmentModel.membership),
+                joinedload(PayflowUserClientAssignmentModel.portfolios),
+            )
+            .filter(
+                PayflowUserClientAssignmentModel.client_id == client_id,
+                PayflowUserClientAssignmentModel.portfolio_restricted.is_(True),
+                PayflowRoleModel.scope != PayflowRoleScope.PLATFORM_WIDE.value,
+            )
+            .all()
+        )
+        return {
+            a.membership.user_id
+            for a in rows
+            if portfolio_id not in {p.portfolio_id for p in a.portfolios}
+        }
 
     def can_see_client(self, user: UserModel, client_id: int) -> bool:
         if self.is_operations_admin(user):
