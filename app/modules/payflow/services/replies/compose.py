@@ -34,7 +34,7 @@ from app.modules.payflow.services.replies.parser import (
     check_file,
     content_type_of,
 )
-from app.modules.payflow.services.replies.state import ConversationState, aware, utcnow
+from app.modules.payflow.services.replies.state import aware, utcnow
 from app.modules.payflow.services.sender_identity_service import PayflowSenderIdentityService
 
 MAX_SUBJECT = 998
@@ -232,16 +232,6 @@ class DraftService:
         self.db.flush()
         return draft
 
-    def change(self, conversation: PayflowConversationModel, user: UserModel, **values) -> Draft:
-        """What the writer types. Not while the same text waits for a reviewer."""
-        self._assert_not_in_review(conversation, user)
-        return self.save(conversation, user, **values)
-
-    def _assert_not_in_review(
-        self, conversation: PayflowConversationModel, user: UserModel
-    ) -> None:
-        ConversationState(self.db).assert_nothing_in_review(conversation, of=user)
-
     def discard(self, conversation_id: int, user: UserModel) -> None:
         draft = self.find(conversation_id, user)
         if draft is None:
@@ -256,7 +246,6 @@ class DraftService:
         self, conversation: PayflowConversationModel, user: UserModel, name: str, content: bytes
     ) -> Attachment:
         name = "".join(c for c in PureWindowsPath(name or "").name if c.isprintable())[-255:]
-        self._assert_not_in_review(conversation, user)
         refused = check_file(name, content)
         draft = self.find(conversation.id, user)
         if refused is None and draft is not None:

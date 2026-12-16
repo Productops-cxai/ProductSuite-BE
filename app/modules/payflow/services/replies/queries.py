@@ -51,7 +51,6 @@ from app.shared.enums import PayflowCommStatus, PayflowPaymentLinkStatus
 VIEW = "view_customer_replies"
 HISTORY = "view_conversation_history"
 SEND = "send_customer_responses"
-REVIEW = "approve_human_reviews"
 
 STATUSES = (AWAITING, REPLIED, CLOSED)
 ACK_LABELS = {
@@ -84,10 +83,6 @@ _ACTIVITY = {
     "acknowledgment_stopped": "Automated acknowledgment stopped",
     "agent_reply_sent": "Agent reply sent",
     "agent_reply_blocked": "Agent reply blocked",
-    "agent_reply_submitted": "Agent reply sent for compliance review",
-    "agent_reply_approved": "Agent reply approved by reviewer",
-    "agent_reply_rejected": "Agent reply rejected by reviewer",
-    "agent_reply_withdrawn": "Agent reply withdrawn from review",
     "agent_reply_failed": "Agent reply failed",
     "agent_reply_unconfirmed": "Agent reply result unknown",
     "agent_reply_confirmed": "Agent reply result confirmed",
@@ -324,20 +319,9 @@ class ReplyQueries:
         now = utcnow()
         latest = self._latest_customer_messages([r.id for r in rows])
         unread = self._unread_counts(user, [r.id for r in rows])
-        waiting = {
-            conversation_id
-            for (conversation_id,) in self.db.query(Message.conversation_id).filter(
-                Message.conversation_id.in_([r.id for r in rows]),
-                Message.send_status == "in_review",
-            )
-        }
         return {
             "items": [
-                {
-                    **self._row(r, latest.get(r.id), unread.get(r.id, 0), now),
-                    "in_review": r.id in waiting,
-                }
-                for r in rows
+                self._row(r, latest.get(r.id), unread.get(r.id, 0), now) for r in rows
             ],
             "total": total,
             "page": page,
@@ -361,7 +345,6 @@ class ReplyQueries:
             "agent_replied": by_status.get(REPLIED, 0),
             "closed": by_status.get(CLOSED, 0),
             "unread": found.filter(self._is_unread(user)).count(),
-            "in_review": found.filter(self._is_in_review()).count(),
             "unmatched": unmatched.count(),
             "server_time": utcnow(),
         }
@@ -376,7 +359,6 @@ class ReplyQueries:
         status: str | None = None,
         ack_status: str | None = None,
         unread: bool | None = None,
-        in_review: bool | None = None,
         received_from: str | None = None,
         received_to: str | None = None,
     ) -> Query:
@@ -408,8 +390,6 @@ class ReplyQueries:
             query = query.filter(Conversation.ack_status == ack_status)
         if unread is not None:
             query = query.filter(self._is_unread(user) if unread else ~self._is_unread(user))
-        if in_review is not None:
-            query = query.filter(self._is_in_review() if in_review else ~self._is_in_review())
         start, end = _moment(received_from, end=False), _moment(received_to, end=True)
         if start:
             query = query.filter(Conversation.last_customer_message_at >= start)
@@ -437,15 +417,6 @@ class ReplyQueries:
                 Message.kind == "customer",
                 Message.id > self._read_up_to(user),
             )
-            .correlate(Conversation)
-            .exists()
-        )
-
-    @staticmethod
-    def _is_in_review():
-        return (
-            select(Message.id)
-            .where(Message.conversation_id == Conversation.id, Message.send_status == "in_review")
             .correlate(Conversation)
             .exists()
         )
@@ -506,11 +477,8 @@ class ReplyQueries:
         unread = self._unread_counts(user, [row.id]).get(row.id, 0)
         workflow = WorkflowHoldService(self.db).view(row.account_id)
         closed = row.status == CLOSED
-        waiting = ConversationState(self.db).in_review(row)
         return {
             **self._row(row, latest, unread, now),
-            "in_review": waiting is not None,
-            "pending_review": waiting and self._pending_review(user, row, waiting),
             "version": row.version,
             "last_agent_reply": ConversationState(self.db).last_agent_reply(row),
             "closed_by": row.closed_by_name if closed else None,
@@ -520,33 +488,8 @@ class ReplyQueries:
             "intent": None,  # filled by the AI work that follows
             "account": self._account(row.account, row.client),
             **workflow_view(workflow),
-            "allowed_actions": self._allowed(user, row, workflow, waiting is not None),
+            "allowed_actions": self._allowed(user, row, workflow),
             "server_time": now,
-        }
-
-    def _pending_review(
-        self, user: UserModel, row: Conversation, message: Message
-    ) -> dict[str, Any]:
-        """The whole answer, so that a reviewer can decide from the detail alone."""
-        files = (
-            self.db.query(PayflowConversationAttachmentModel)
-            .filter_by(message_id=message.id)
-            .order_by(PayflowConversationAttachmentModel.id)
-        )
-        own = message.agent_user_id == user.id
-        return {
-            "message_id": message.id,
-            "agent_name": message.agent_name,
-            "submitted_at": aware(message.at),
-            "from": message.from_email,
-            "to": message.to_email,
-            "subject": message.subject,
-            "text": message.text or "",
-            "html": message.html,
-            "attachments": [attachment_view(f) for f in files],
-            "violations": message.violations or [],
-            "can_decide": not own and self.access.can(user, REVIEW, row.client_id),
-            "can_withdraw": own and self.access.can(user, SEND, row.client_id),
         }
 
     def _account(self, account: Account, client: PayflowClientModel) -> dict[str, Any]:
@@ -592,15 +535,15 @@ class ReplyQueries:
         }
 
     def _allowed(
-        self, user: UserModel, row: Conversation, workflow: dict[str, Any], in_review: bool
+        self, user: UserModel, row: Conversation, workflow: dict[str, Any]
     ) -> dict[str, bool]:
         def can(code: str) -> bool:
             return self.access.can(user, code, row.client_id)
 
         is_open, held = row.status != CLOSED, workflow["on_hold"]
         return {
-            "reply": is_open and not in_review and can(SEND),
-            "close": is_open and not in_review and can("close_conversations"),
+            "reply": is_open and can(SEND),
+            "close": is_open and can("close_conversations"),
             "reopen": not is_open and can("close_conversations"),
             "hold": not held and bool(workflow["workflow"]) and can("hold_workflows"),
             "resume": held and can("resume_workflows"),
@@ -743,9 +686,6 @@ class ReplyQueries:
             "failure_reason": m.failure_reason,
             "sender_differs": bool(m.sender_differs),
             "response_minutes": m.response_minutes,
-            "violations": m.violations or [],
-            "reviewed_by": m.reviewed_by_name,
-            "reviewed_at": aware(m.reviewed_at),
             "attachments": files,
         }
 

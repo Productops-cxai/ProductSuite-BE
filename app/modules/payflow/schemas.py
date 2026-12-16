@@ -1584,7 +1584,7 @@ class CustomerReplyNotification(BaseModel):
     portfolio_name: Optional[str] = None
     preview: str
     received_at: Optional[datetime] = None
-    reply_kind: Optional[str] = None  # new | further | reopened | reply_failed | review_*
+    reply_kind: Optional[str] = None  # new | further | reopened | reply_failed
     acknowledgment: CustomerReplyAcknowledgment
     conversation_status: str
     resolved: bool = False

@@ -98,14 +98,6 @@ class Acknowledgment(BaseModel):
     urgent: bool = False
 
 
-class Violation(BaseModel):
-    """A compliance rule that an answer breaks."""
-
-    code: str | None = None
-    name: str
-    reason: str
-
-
 class ConversationRow(BaseModel):
     id: int
     code: str
@@ -121,7 +113,6 @@ class ConversationRow(BaseModel):
     unread_count: int
     status: str
     acknowledgment: Acknowledgment
-    in_review: bool  # an answer waits for a reviewer
     channel: str
 
 
@@ -142,7 +133,6 @@ class ConversationSummary(BaseModel):
     agent_replied: int
     closed: int
     unread: int
-    in_review: int
     unmatched: int
     server_time: datetime
 
@@ -202,35 +192,8 @@ class AllowedActions(BaseModel):
     view_audit: bool
 
 
-class AttachmentInfo(BaseModel):
-    id: int
-    file_name: str
-    content_type: str | None = None
-    size: int
-    status: str  # not_scanned | refused
-    refused_reason: str | None = None
-
-
-class PendingReview(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    message_id: int
-    agent_name: str | None = None
-    submitted_at: datetime
-    from_: str | None = Field(None, alias="from")
-    to: str | None = None
-    subject: str | None = None
-    text: str
-    html: str | None = None
-    attachments: list[AttachmentInfo]
-    violations: list[Violation]
-    can_decide: bool
-    can_withdraw: bool
-
-
 class ConversationDetail(ConversationRow):
     version: int
-    pending_review: PendingReview | None = None
     last_agent_reply: LastAgentReply | None = None
     closed_by: str | None = None
     closed_at: datetime | None = None
@@ -242,6 +205,15 @@ class ConversationDetail(ConversationRow):
     hold: ConversationHold | None = None
     allowed_actions: AllowedActions
     server_time: datetime
+
+
+class AttachmentInfo(BaseModel):
+    id: int
+    file_name: str
+    content_type: str | None = None
+    size: int
+    status: str  # not_scanned | refused
+    refused_reason: str | None = None
 
 
 class TrailItem(BaseModel):
@@ -259,14 +231,10 @@ class TrailItem(BaseModel):
     full_text: str
     html: str | None = None
     at: datetime
-    # received | in_review | rejected | withdrawn | sending | sent | failed | unconfirmed
-    send_status: str
+    send_status: str  # received | sending | sent | failed | unconfirmed
     failure_reason: str | None = None
     sender_differs: bool = False
     response_minutes: int | None = None
-    violations: list[Violation] = Field(default_factory=list)
-    reviewed_by: str | None = None
-    reviewed_at: datetime | None = None
     attachments: list[AttachmentInfo]
 
 
@@ -355,16 +323,13 @@ class Sender(BaseModel):
 class Restriction(BaseModel):
     reason: str
     next_at: datetime | None = None
-    # True: Send puts the answer in front of a reviewer. False: Send is refused.
-    needs_review: bool
-    violations: list[Violation]
 
 
 class ComposeOptions(BaseModel):
     to_email: str
     default_subject: str
     senders: list[Sender]
-    # Set when an answer cannot go straight to this customer (now).
+    # Set when no answer may be sent to this customer (now).
     restriction: Restriction | None = None
 
 
@@ -398,12 +363,6 @@ class ReplyRequest(BaseModel):
 class ReplyResult(BaseModel):
     message: TrailItem
     conversation: ConversationDetail
-
-
-class ReviewRequest(BaseModel):
-    decision: Literal["approve", "reject"]
-    note: str | None = Field(None, max_length=2000)  # required to reject; the agent sees it
-    expected_version: int
 
 
 class ConfirmRequest(BaseModel):

@@ -36,7 +36,6 @@ from app.modules.payflow.reply_schemas import (
     ReplyDomainSetupRequest,
     ReplyRequest,
     ReplyResult,
-    ReviewRequest,
     Trail,
     UnmatchedDetail,
     UnmatchedList,
@@ -172,7 +171,6 @@ def _filters(
     status: str | None = None,
     ack_status: str | None = None,
     unread: bool | None = None,
-    in_review: bool | None = None,
     received_from: str | None = None,
     received_to: str | None = None,
 ) -> dict:
@@ -322,12 +320,7 @@ def get_compose_options(conversation_id: int, user: RequirePayflowProduct, db: D
             ],
             "restriction": None
             if allowed.ok
-            else {
-                "reason": allowed.reason,
-                "next_at": allowed.next_at,
-                "needs_review": allowed.needs_review,
-                "violations": allowed.violations,
-            },
+            else {"reason": allowed.reason, "next_at": allowed.next_at},
         }
     except AppError as exc:
         raise map_reply_error(exc) from exc
@@ -347,7 +340,7 @@ def save_draft(
 ):
     try:
         row, drafts = ReplyQueries(db).get(user, conversation_id, SEND), DraftService(db)
-        drafts.change(row, user, **payload.model_dump())
+        drafts.save(row, user, **payload.model_dump())
         db.commit()
         return drafts.view(row, user)
     except AppError as exc:
@@ -402,39 +395,6 @@ def send_reply(
 ):
     try:
         return ReplySendService(db).send(user, conversation_id, **payload.model_dump())
-    except AppError as exc:
-        db.rollback()
-        raise map_reply_error(exc) from exc
-
-
-@router.post(
-    "/conversations/{conversation_id}/messages/{message_id}/review", response_model=ReplyResult
-)
-def review_reply(
-    conversation_id: int,
-    message_id: int,
-    payload: ReviewRequest,
-    user: RequirePayflowProduct,
-    db: DbSession,
-):
-    """Approve (and send) or reject an answer that breaks a compliance limit."""
-    try:
-        return ReplySendService(db).review(
-            user, conversation_id, message_id, **payload.model_dump()
-        )
-    except AppError as exc:
-        db.rollback()
-        raise map_reply_error(exc) from exc
-
-
-@router.post(
-    "/conversations/{conversation_id}/messages/{message_id}/withdraw", response_model=ReplyResult
-)
-def withdraw_reply(
-    conversation_id: int, message_id: int, user: RequirePayflowProduct, db: DbSession
-):
-    try:
-        return ReplySendService(db).withdraw(user, conversation_id, message_id)
     except AppError as exc:
         db.rollback()
         raise map_reply_error(exc) from exc

@@ -26,8 +26,6 @@ from app.modules.payflow.services.replies.matching import Match
 AWAITING = "Awaiting Agent Reply"
 REPLIED = "Agent Replied"
 CLOSED = "Closed"
-# An agent's email that never left, or not yet: it answers nothing.
-NOT_OUT = ("failed", "in_review", "rejected", "withdrawn")
 
 
 def utcnow() -> datetime:
@@ -262,33 +260,8 @@ class ConversationState:
             .first()
         )
 
-    def in_review(
-        self, conversation: PayflowConversationModel
-    ) -> PayflowConversationMessageModel | None:
-        """An agent's answer that waits for a reviewer."""
-        return (
-            self.db.query(PayflowConversationMessageModel)
-            .filter_by(conversation_id=conversation.id, kind="agent", send_status="in_review")
-            .first()
-        )
-
-    def assert_nothing_in_review(
-        self, conversation: PayflowConversationModel, *, of: UserModel | None = None
-    ) -> None:
-        """``of``: only that person's own answer counts."""
-        waiting = self.in_review(conversation)
-        if waiting is None or (of is not None and waiting.agent_user_id != of.id):
-            return
-        raise ReplyError(
-            "reply_in_review",
-            "A reply is waiting for review. It has to be decided or withdrawn first.",
-            status_code=409,
-            errors=[{"message_id": waiting.id, "user_name": waiting.agent_name}],
-        )
-
     def assert_nothing_outgoing(self, conversation: PayflowConversationModel) -> None:
         """One answer at a time, and no closing before its result is known."""
-        self.assert_nothing_in_review(conversation)
         going = self.outgoing(conversation)
         if going is None:
             return
@@ -450,5 +423,5 @@ class ConversationState:
             PayflowConversationMessageModel.id > after,
         )
         if kind == "agent":
-            query = query.filter(PayflowConversationMessageModel.send_status.not_in(NOT_OUT))
+            query = query.filter(PayflowConversationMessageModel.send_status != "failed")
         return query.order_by(PayflowConversationMessageModel.id.desc()).first()

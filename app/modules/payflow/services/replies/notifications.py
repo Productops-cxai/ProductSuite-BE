@@ -24,7 +24,7 @@ from app.infrastructure.database.models import (
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
 from app.modules.payflow.services.replies.acknowledgment import reply_settings
-from app.modules.payflow.services.replies.queries import REVIEW, VIEW, acknowledgment_view, preview_of
+from app.modules.payflow.services.replies.queries import VIEW, acknowledgment_view, preview_of
 from app.modules.payflow.services.replies.state import aware, utcnow
 from app.modules.platform.services.entitlement_service import has_product_access
 from app.shared.enums import PayflowNotificationType, PayflowRoleScope, PersonStatus
@@ -37,8 +37,6 @@ _TITLES = {
     "further": "Further customer reply",
     "reopened": "Customer replied again",
     "reply_failed": "Your team's reply was not delivered",
-    "review_needed": "Reply needs compliance review",
-    "review_rejected": "Your reply was not approved",
 }
 
 Notification = PayflowNotificationModel
@@ -96,29 +94,8 @@ def recipients(db: Session, account: PayflowAccountModel) -> list[UserModel]:
     return [u for u in users if u.id not in outside and has_product_access(db, u, "PAYFLOW")]
 
 
-def notify_reviewers(db: Session, conversation: Conversation, message: Message) -> None:
-    """Everyone who may decide, except the person who wrote it."""
-    access = AccessContextService(db)
-    users = [
-        u
-        for u in recipients(db, conversation.account)
-        if u.id != message.agent_user_id and access.can(u, REVIEW, conversation.client_id)
-    ]
-    notify_reply(db, conversation, message, "review_needed", users)
-
-
-def notify_writer(db: Session, conversation: Conversation, message: Message, kind: str) -> None:
-    writer = message.agent_user_id and db.get(UserModel, message.agent_user_id)
-    if writer:
-        notify_reply(db, conversation, message, kind, [writer])
-
-
 def notify_reply(
-    db: Session,
-    conversation: Conversation,
-    message: Message,
-    reply_kind: str,
-    users: list[UserModel] | None = None,
+    db: Session, conversation: Conversation, message: Message, reply_kind: str
 ) -> None:
     """One per user and message. A repeated call opens the same one again."""
     db.flush()
@@ -129,15 +106,11 @@ def notify_reply(
             notification_type=TYPE, entity_type=ENTITY, entity_id=str(message.id)
         )
     }
-    if users is None:
-        users = recipients(db, account)
-        for row in existing.values():
-            row.resolved_at = row.resolved_reason = None
-    # What the customer wrote is what people look for; our own text is not shown.
-    preview = preview_of(message) if message.kind == "customer" else ""
-    if reply_kind == "review_needed":
-        preview = "; ".join(v["name"] for v in message.violations or [])
-    for user in users:
+    for row in existing.values():
+        row.resolved_at = row.resolved_reason = None
+    # A failed answer is our own text; what the customer wrote is what people look for.
+    preview = "" if reply_kind == "reply_failed" else preview_of(message)
+    for user in recipients(db, account):
         if user.id in existing:
             continue
         db.add(
@@ -164,20 +137,11 @@ def notify_reply(
 def resolve(db: Session, conversation: Conversation, reason: str, by: str | None) -> None:
     """Dealt with, for everyone."""
     messages = select(cast(Message.id, String)).where(Message.conversation_id == conversation.id)
-    _resolve(db, Notification.entity_id.in_(messages), reason, by)
-
-
-def resolve_message(db: Session, message: Message, reason: str, by: str | None) -> None:
-    """A decision about this one email; the customer still waits for an answer."""
-    _resolve(db, Notification.entity_id == str(message.id), reason, by)
-
-
-def _resolve(db: Session, which, reason: str, by: str | None) -> None:
     now = utcnow()
     for row in db.query(Notification).filter(
         Notification.notification_type == TYPE,
         Notification.entity_type == ENTITY,
-        which,
+        Notification.entity_id.in_(messages),
         Notification.resolved_at.is_(None),
     ):
         row.resolved_at, row.resolved_reason = now, reason
