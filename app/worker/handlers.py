@@ -72,6 +72,16 @@ def process_job(job_id: int, worker_id: str | None = None) -> None:
             )
 
             AdaptiveWorkflowService(db).reassess(job.run_id, job_id=job.id)
+        elif job_type == PayflowWorkflowJobType.PROCESS_INBOUND_EMAIL.value:
+            from app.modules.payflow.services.replies.inbound import process_inbound_email
+
+            process_inbound_email(db, int((job.payload or {})["inbound_email_id"]))
+        elif job_type == PayflowWorkflowJobType.SEND_ACKNOWLEDGMENT.value:
+            from app.modules.payflow.services.replies.acknowledgment import (
+                AcknowledgmentService,
+            )
+
+            AcknowledgmentService(db).send_due(**(job.payload or {}))
         else:
             raise ValueError(f"Unknown job_type={job_type}")
         mark_job_done(db, job_id)

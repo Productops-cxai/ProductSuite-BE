@@ -36,6 +36,7 @@ from app.modules.payflow.services.strategy_service import (
 from app.modules.payflow.services.workflow_condition_runtime import payment_status
 from app.modules.payflow.services.workflow_contact_runtime import audience_message_config, localized_message_config
 from app.modules.payflow.services.workflow_execution_service import WorkflowExecutionService
+from app.modules.payflow.services.workflow_hold_service import WorkflowHoldService
 from app.modules.payflow.services.workflow_queue import (
     cancel_pending_jobs_for_run,
     enqueue_reassess_run,
@@ -247,6 +248,12 @@ class AdaptiveWorkflowService:
             return {"skipped": True, "reason": "missing_strategy_or_account", "abort_send": True}
         if not bool(getattr(strategy, "adaptive", True)):
             return {"skipped": True, "reason": "not_adaptive", "abort_send": False}
+
+        # Nothing is decided during a person's hold; the events wait for the resume.
+        if WorkflowHoldService(self.db).active_hold(account.id):
+            if commit:
+                self.db.commit()
+            return {"skipped": True, "reason": "workflow_hold", "abort_send": True}
 
         job = self.db.get(PayflowWorkflowJobModel, job_id) if job_id else None
         if job and self._job_decision_superseded(job):

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, and_, cast, not_, or_, select
+from sqlalchemy import String, and_, cast, not_, or_, select, true
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql import ColumnElement
 
@@ -528,6 +528,7 @@ class PayflowNotificationService:
         )
         return and_(
             row.user_id == user.id,
+            self._replies_visible_to(user),
             or_(
                 row.notification_type.in_(_CLIENT_LEVEL_TYPES),
                 and_(
@@ -537,6 +538,17 @@ class PayflowNotificationService:
                 self.access.portfolio_scope(user).account_clause(row.client_id, row.account_id),
             ),
         )
+
+    def _replies_visible_to(self, user: UserModel) -> ColumnElement[bool]:
+        """Customer replies only of clients where the user may still read them."""
+        row = PayflowNotificationModel
+        other_type = row.notification_type != PayflowNotificationType.CUSTOMER_REPLY.value
+        context = self.access.build_context(user)
+        if "view_customer_replies" not in context["all_permissions"]:
+            return other_type
+        if context["is_operations_admin"]:
+            return true()
+        return or_(other_type, row.client_id.in_(context["client_ids"]))
 
     def list_for_user(self, user: UserModel, *, limit: int = 100) -> dict[str, Any]:
         self.access.require_membership(user)
@@ -555,13 +567,17 @@ class PayflowNotificationService:
             q.order_by(
                 PayflowNotificationModel.read_at.isnot(None).asc(),
                 PayflowNotificationModel.created_at.desc(),
+                PayflowNotificationModel.id.desc(),
             )
             .limit(limit)
             .all()
         )
+        replies = self._reply_details(rows)
         return {
-            "notifications": [self._serialize(r) for r in rows],
+            "notifications": [self._serialize(r, replies) for r in rows],
             "unread_count": unread,
+            # For countdowns: the user's own clock may be wrong.
+            "server_time": datetime.now(timezone.utc),
         }
 
     def mark_read(self, user: UserModel, notification_id: int) -> dict[str, Any]:
@@ -579,7 +595,7 @@ class PayflowNotificationService:
             row.read_at = datetime.now(timezone.utc)
             self.db.commit()
             self.db.refresh(row)
-        return self._serialize(row)
+        return self._serialize(row, self._reply_details([row]))
 
     def mark_all_read(self, user: UserModel) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
@@ -662,7 +678,14 @@ class PayflowNotificationService:
             total += len(created)
         return total
 
-    def _serialize(self, row: PayflowNotificationModel) -> dict[str, Any]:
+    def _reply_details(self, rows: list[PayflowNotificationModel]) -> dict[int, dict[str, Any]]:
+        from app.modules.payflow.services.replies.notifications import reply_details
+
+        return reply_details(self.db, rows)
+
+    def _serialize(
+        self, row: PayflowNotificationModel, replies: dict[int, dict[str, Any]]
+    ) -> dict[str, Any]:
         return {
             "id": row.id,
             "notification_type": row.notification_type,
@@ -676,4 +699,5 @@ class PayflowNotificationService:
             "read": row.read_at is not None,
             "read_at": row.read_at,
             "created_at": row.created_at,
+            "customer_reply": replies.get(row.id),
         }

@@ -190,9 +190,9 @@ If the process dies between 4 and 5, a sweep marks the message `unconfirmed` aft
 | Check | Agent reply |
 |---|---|
 | Email channel off, no consent, provincial hold | refused |
-| Compliance rule: block, or outside permitted hours | refused, with the reason and next allowed time |
-| Compliance rule: review required (for example attorney representation) | refused with the reason; not sent to the review queue **(call)** |
-| Legal contact limits (for example contacts per 7 days in a province) | refused, unless an authorized compliance override exists. **Open question 1** |
+| Compliance rule: block | refused, with the reason |
+| Compliance rule that requires approval | waits for a reviewer inside Customer Replies; attorney representation, cease communication, bankruptcy, deceased, consent: refused **(v3, 2026-12-17)** |
+| Legal contact limits (hours, days, holidays, contacts per 7 days) | waits for a reviewer, who sends or rejects it; an authorized compliance override removes the need **(v3, decided by the team)** |
 | Client's "Prevent Communication" governance rules, including its weekly limit and stop-after-payment | not applied **(call)** |
 | Resolved case, client's preferred sending hours, manual workflow hold | not applied **(call)** |
 
@@ -346,7 +346,7 @@ Built in one go, in this order, on one feature branch. Each part has its own tes
 To check with one real email early in part 2: that SendGrid passes our `In-Reply-To`, `References` and `Auto-Submitted` headers, and that a `reply.` subdomain is accepted under an authenticated main domain. If threading headers are dropped, matching still works through the token; only grouping in the customer's mail app is affected.
 
 ### Open questions (the document states the safe default for each)
-1. Do legal contact limits also apply to an agent's answer to a customer's own email? Default: yes. This is a compliance decision.
+1. Do legal contact limits also apply to an agent's answer to a customer's own email? **Decided 2026-12-17:** the answer is not refused; it shows the broken rule and waits for a reviewer. Strict rules still refuse it.
 2. Should acknowledgment be on for every client immediately? Default: no, only after the client's settings are saved once.
 
 ## 15. Left to the builder

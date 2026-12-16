@@ -155,6 +155,12 @@ class Settings(BaseSettings):
     PAYFLOW_OPERATOR_BRAND_NAME: str = "PayFlow Collections"
     PAYFLOW_OPERATOR_LOGO_URL: str = ""
 
+    # Customer replies: PayFlow's own receiving hostname, e.g. reply.payflow.example.
+    # One hostname delivers to one server: leave it empty everywhere but production.
+    INBOUND_REPLY_DOMAIN: str = ""
+    # Raw emails and attachments. Keep it on a backed-up disk, never under ./uploads.
+    PRIVATE_STORAGE_DIR: str = "private_storage"
+
     # Uploads — empty S3_BUCKET = local disk under ./uploads (dev).
     # Prod: set S3_BUCKET + rely on EC2 IAM role (no AWS keys in .env).
     S3_BUCKET: str = ""

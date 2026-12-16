@@ -319,6 +319,8 @@ class PayflowClientModel(Base):
     payment_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Send windows / quiet hours (timezone, start/end hour). Additive JSON.
     communication_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Automatic acknowledgment of customer replies. Empty until someone saves it: off.
+    inbound_reply_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # How long sent communications remain visible in operational search/export (FR-04).
     # Default 30. Records stay in DB after expiry; they are only hidden from FE/search.
     communication_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True, default=30)
@@ -1846,6 +1848,10 @@ class PayflowNotificationModel(Base):
     client_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("payflow_clients.id"), nullable=True, index=True
     )
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Dealt with for everyone (an agent answered or closed), unlike read_at.
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # The account it is about, so it can follow portfolio access. Empty on older rows.
     account_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -2383,7 +2389,17 @@ class PayflowSegmentationConfigVersionModel(Base):
 
 # Customer replies (own module; imported here so create_all sees the tables)
 from app.infrastructure.database.models.replies import (  # noqa: E402,F401
+    PayflowConversationAttachmentModel,
+    PayflowConversationAuditModel,
+    PayflowConversationDraftModel,
+    PayflowConversationMessageModel,
+    PayflowConversationModel,
+    PayflowConversationReadModel,
+    PayflowInboundEmailModel,
+    PayflowInboundEndpointModel,
+    PayflowReplyAddressModel,
     PayflowUserPortfolioAssignmentModel,
+    PayflowWorkflowHoldModel,
 )
 
 # Backward-compatible aliases
