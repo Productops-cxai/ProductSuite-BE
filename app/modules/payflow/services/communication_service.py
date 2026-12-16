@@ -2137,6 +2137,7 @@ class PayflowCommunicationService:
         ):
             raise ForbiddenError("Send Communications permission required")
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
 
         purpose_norm = (purpose or "Payment Reminder").strip()
         if idempotency_key:
@@ -2233,6 +2234,7 @@ class PayflowCommunicationService:
         ):
             raise ForbiddenError("Send Communications permission required")
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
 
         purpose_norm = (purpose or "Payment Reminder").strip()
         subject_norm = (subject or "Payment reminder").strip()[:500]
@@ -2358,6 +2360,9 @@ class PayflowCommunicationService:
             user, "send_communications", row.client_id
         ):
             raise ForbiddenError("Send Communications permission required")
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Communication not found"
+        )
         if row.status != PayflowCommStatus.FAILED.value:
             raise ValidationAppError("Only failed communications can be resent")
         account = row.account

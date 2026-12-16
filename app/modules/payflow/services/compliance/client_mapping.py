@@ -114,6 +114,8 @@ class ClientComplianceService:
             user, permission, client_id
         ):
             raise ForbiddenError("Client access denied")
+        if permission != "view_client":
+            self.access.assert_client_wide(user, client_id)
         return client
 
     def list_for_client(self, user: UserModel, client_id: int) -> dict[str, Any]:

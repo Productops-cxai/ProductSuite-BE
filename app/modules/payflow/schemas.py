@@ -1570,6 +1570,7 @@ class PayflowNotificationItem(BaseModel):
     body: Optional[str] = None
     link: Optional[str] = None
     client_id: Optional[int] = None
+    account_id: Optional[int] = None
     entity_type: Optional[str] = None
     entity_id: Optional[str] = None
     read: bool = False

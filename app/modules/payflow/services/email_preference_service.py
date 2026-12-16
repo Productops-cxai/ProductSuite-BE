@@ -508,6 +508,7 @@ class PayflowEmailPreferenceService:
                 raise ForbiddenError("Account access denied")
             if not self.access.can(user, "send_communications", account.client_id):
                 raise ForbiddenError("Send Communications permission required")
+            self.access.assert_account_in_scope(user, account)
         if not isinstance(email_consent, bool):
             raise ValidationAppError("email_consent must be true or false")
         previous = account.email_consent

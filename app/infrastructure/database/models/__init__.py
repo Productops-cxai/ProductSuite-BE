@@ -1846,6 +1846,8 @@ class PayflowNotificationModel(Base):
     client_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("payflow_clients.id"), nullable=True, index=True
     )
+    # The account it is about, so it can follow portfolio access. Empty on older rows.
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

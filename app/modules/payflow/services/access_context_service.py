@@ -9,6 +9,7 @@ from app.core.exceptions import ForbiddenError, NotFoundError
 from app.infrastructure.database.models import (
     NavigationSectionModel,
     PayflowAccountModel,
+    PayflowRoleModel,
     PayflowRolePermissionModel,
     PayflowUserClientAssignmentModel,
     PayflowUserClientPermissionModel,
@@ -159,6 +160,29 @@ class AccessContextService:
         """Changes that touch the whole client are not for users limited to some portfolios."""
         if self.portfolio_scope(user).is_restricted(client_id):
             raise ForbiddenError("Your access covers only some portfolios of this client")
+
+    def user_ids_outside_portfolio(self, client_id: int, portfolio_id: int | None) -> set[UUID]:
+        """Users limited to other portfolios of this client."""
+        rows = (
+            self.db.query(PayflowUserClientAssignmentModel)
+            .join(PayflowUserMembershipModel)
+            .join(PayflowRoleModel)
+            .options(
+                joinedload(PayflowUserClientAssignmentModel.membership),
+                joinedload(PayflowUserClientAssignmentModel.portfolios),
+            )
+            .filter(
+                PayflowUserClientAssignmentModel.client_id == client_id,
+                PayflowUserClientAssignmentModel.portfolio_restricted.is_(True),
+                PayflowRoleModel.scope != PayflowRoleScope.PLATFORM_WIDE.value,
+            )
+            .all()
+        )
+        return {
+            a.membership.user_id
+            for a in rows
+            if portfolio_id not in {p.portfolio_id for p in a.portfolios}
+        }
 
     def can_see_client(self, user: UserModel, client_id: int) -> bool:
         if self.is_operations_admin(user):

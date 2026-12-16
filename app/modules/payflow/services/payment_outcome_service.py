@@ -582,6 +582,9 @@ class PayflowPaymentOutcomeService:
             user, "send_communications", plan.client_id
         ):
             raise ForbiddenError("Not authorized to change payment plans")
+        self.access.assert_record_in_scope(
+            user, plan.client_id, plan.account_id, "Payment plan not found"
+        )
         return plan
 
     def cancel_plan(

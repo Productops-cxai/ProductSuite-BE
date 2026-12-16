@@ -292,7 +292,7 @@ def add_case_data(db, account, label: str) -> SimpleNamespace:
             channel="Email",
             action="Block",
             status="Active",
-            override_policy="Client Approval",
+            override_policy="Client Configurable",
             conditions=[],
             settings={},
         )

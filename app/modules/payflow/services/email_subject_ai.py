@@ -989,8 +989,10 @@ class PayflowEmailSubjectAiService:
         if not self.access.can(user, permission, client_id):
             raise ForbiddenError(f"Permission required: {permission}")
 
-    def _assert_manage(self, user: UserModel, client_id: int) -> None:
-        self._assert_can(user, client_id, MANAGE_WORKFLOWS)
+    def _assert_manage(self, user: UserModel, strategy: PayflowStrategyModel) -> None:
+        self._assert_can(user, strategy.client_id, MANAGE_WORKFLOWS)
+        if strategy.portfolio_id is None:
+            self.access.assert_client_wide(user, strategy.client_id)
 
     @staticmethod
     def _step_email(step: dict[str, Any]) -> tuple[str, str] | None:
@@ -1148,7 +1150,7 @@ class PayflowEmailSubjectAiService:
         """Compare each email step of a workflow with the client's comparable templates and store a
         proposal per step. The workflow itself is not changed."""
         strategy = self._strategy(user, strategy_id)
-        self._assert_manage(user, strategy.client_id)
+        self._assert_manage(user, strategy)
         created = self._analyze(strategy, created_by=user.full_name, automatic=False)
         self.db.commit()
         return {
@@ -1339,6 +1341,7 @@ class PayflowEmailSubjectAiService:
                     client_id=strategy.client_id,
                     entity_type="email_proposal",
                     entity_id=str(created[0].id),
+                    portfolio_id=strategy.portfolio_id,
                 )
                 self.db.commit()
                 result["workflows"] += 1
@@ -1516,7 +1519,7 @@ class PayflowEmailSubjectAiService:
         if proposal is None:
             raise NotFoundError("Proposal not found")
         strategy = self._strategy(user, proposal.strategy_id)
-        self._assert_manage(user, strategy.client_id)
+        self._assert_manage(user, strategy)
         if proposal.status != STATUS_PENDING:
             raise ValidationAppError(f"This proposal was already {proposal.status.lower()}")
         action = (action or "").strip().lower()

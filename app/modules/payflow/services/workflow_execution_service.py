@@ -481,6 +481,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 dedupe=True,
             )
         except Exception:  # noqa: BLE001
@@ -2890,6 +2891,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -2927,6 +2929,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001
@@ -2964,6 +2967,7 @@ class WorkflowExecutionService:
                 client_id=run.client_id,
                 entity_type="workflow_run",
                 entity_id=str(run.id),
+                account_id=run.account_id,
                 send_mail=False,
             )
         except Exception:  # noqa: BLE001

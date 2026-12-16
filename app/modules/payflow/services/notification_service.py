@@ -4,13 +4,16 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, not_
+from sqlalchemy import String, and_, cast, not_, or_, select
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.sql import ColumnElement
 
 from app.core.exceptions import NotFoundError
 from app.infrastructure.database.models import (
+    PayflowAccountModel,
     PayflowHumanReviewModel,
     PayflowNotificationModel,
+    PayflowOperationalExceptionModel,
     PayflowRoleModel,
     PayflowUserClientAssignmentModel,
     PayflowUserMembershipModel,
@@ -19,6 +22,17 @@ from app.infrastructure.database.models import (
 from app.infrastructure.email.service import send_email
 from app.modules.payflow.services.access_context_service import AccessContextService
 from app.shared.enums import PayflowNotificationType, PayflowRoleCode, PayflowReviewStatus
+
+
+# About a client, a workflow or the user: never about one customer.
+_CLIENT_LEVEL_TYPES = (
+    PayflowNotificationType.WORKFLOW_AWAITING_APPROVAL.value,
+    PayflowNotificationType.WORKFLOW_DECIDED.value,
+    PayflowNotificationType.EMAIL_PROPOSALS_READY.value,
+    PayflowNotificationType.INTEGRATION_CONNECTION_FAILED.value,
+    PayflowNotificationType.SUPERVISOR_ASSIGNMENT.value,
+    PayflowNotificationType.CLIENT_ACTIVATED.value,
+)
 
 
 class PayflowNotificationService:
@@ -88,7 +102,17 @@ class PayflowNotificationService:
         email_type: str | None = None,
         actor_user_id: UUID | None = None,
         dedupe: bool = True,
+        account_id: int | None = None,
+        portfolio_id: int | None = None,
     ) -> list[PayflowNotificationModel]:
+        """Users limited to other portfolios are left out when it is about one account
+        (``account_id``) or one portfolio (``portfolio_id``)."""
+        if client_id is not None and (account_id is not None or portfolio_id is not None):
+            if account_id is not None:
+                account = self.db.get(PayflowAccountModel, account_id)
+                portfolio_id = account.portfolio_id if account else None
+            outside = self.access.user_ids_outside_portfolio(client_id, portfolio_id)
+            users = [u for u in users if u.id not in outside]
         created: list[PayflowNotificationModel] = []
         mail_targets: list[UserModel] = []
         for user in users:
@@ -116,6 +140,7 @@ class PayflowNotificationService:
                 body=body,
                 link=link,
                 client_id=client_id,
+                account_id=account_id,
                 entity_type=entity_type,
                 entity_id=str(entity_id) if entity_id is not None else None,
             )
@@ -167,6 +192,7 @@ class PayflowNotificationService:
             client_id=review.client_id,
             entity_type="human_review",
             entity_id=str(review.id),
+            account_id=review.account_id,
             send_mail=send_mail,
             email_type="human_review_awaiting",
             actor_user_id=actor_user_id,
@@ -179,12 +205,14 @@ class PayflowNotificationService:
         strategy_id: int,
         strategy_name: str,
         client_id: int,
+        portfolio_id: int | None = None,
         actor_user_id: UUID | None = None,
         send_mail: bool = False,
     ) -> list[PayflowNotificationModel]:
         users = self.recipients_for_client(client_id)
         return self.notify(
             users=users,
+            portfolio_id=portfolio_id,
             notification_type=PayflowNotificationType.WORKFLOW_AWAITING_APPROVAL.value,
             title=f"Workflow needs review · {strategy_name}",
             body="A collection strategy is awaiting approval.",
@@ -221,6 +249,7 @@ class PayflowNotificationService:
             client_id=client_id,
             entity_type="adaptive_decision",
             entity_id=str(decision_id),
+            account_id=account_id,
             send_mail=send_mail,
             email_type="adaptive_decision_awaiting",
             actor_user_id=actor_user_id,
@@ -234,6 +263,7 @@ class PayflowNotificationService:
         client_id: int,
         channel: str,
         purpose: str,
+        account_id: int | None = None,
         send_mail: bool = False,
     ) -> list[PayflowNotificationModel]:
         users = self.recipients_for_client(client_id)
@@ -246,6 +276,7 @@ class PayflowNotificationService:
             client_id=client_id,
             entity_type="communication",
             entity_id=str(communication_id),
+            account_id=account_id,
             send_mail=send_mail,
             email_type="comm_awaiting_governance",
         )
@@ -347,6 +378,7 @@ class PayflowNotificationService:
             client_id=client_id,
             entity_type="communication",
             entity_id=code,
+            account_id=account_id,
             send_mail=send_mail,
             email_type="comm_sent",
         )
@@ -387,6 +419,7 @@ class PayflowNotificationService:
             client_id=client_id,
             entity_type="email_unsubscribe",
             entity_id=str(event_id),
+            account_id=account_id,
             send_mail=send_mail,
             email_type="email_unsubscribed",
             dedupe=True,
@@ -422,6 +455,7 @@ class PayflowNotificationService:
             client_id=client_id,
             entity_type="payment_attempt",
             entity_id=attempt_public_id,
+            account_id=account_id,
             send_mail=send_mail,
             email_type="payment_received",
             dedupe=True,
@@ -449,6 +483,7 @@ class PayflowNotificationService:
             client_id=client_id,
             entity_type="payment_attempt",
             entity_id=f"fail:{attempt_public_id}",
+            account_id=account_id,
             send_mail=send_mail,
             email_type="payment_failed",
             dedupe=True,
@@ -481,6 +516,28 @@ class PayflowNotificationService:
             PayflowNotificationModel.title.ilike("Email sent%"),
         )
 
+    def _visible_to(self, user: UserModel) -> ColumnElement[bool]:
+        """The user's own rows, without accounts their portfolio access no longer covers.
+
+        An account notification from before ``account_id`` existed cannot be checked, so a
+        restricted user does not get it. Client-level ones stay.
+        """
+        row = PayflowNotificationModel
+        client_exceptions = select(cast(PayflowOperationalExceptionModel.id, String)).where(
+            PayflowOperationalExceptionModel.account_id.is_(None)
+        )
+        return and_(
+            row.user_id == user.id,
+            or_(
+                row.notification_type.in_(_CLIENT_LEVEL_TYPES),
+                and_(
+                    row.notification_type == PayflowNotificationType.OPERATIONAL_EXCEPTION.value,
+                    row.entity_id.in_(client_exceptions),
+                ),
+                self.access.portfolio_scope(user).account_clause(row.client_id, row.account_id),
+            ),
+        )
+
     def list_for_user(self, user: UserModel, *, limit: int = 100) -> dict[str, Any]:
         self.access.require_membership(user)
         # Keep demo / existing awaiting items visible without reseed.
@@ -489,7 +546,7 @@ class PayflowNotificationService:
         self.sync_awaiting_comm_notifications()
 
         q = self.db.query(PayflowNotificationModel).filter(
-            PayflowNotificationModel.user_id == user.id,
+            self._visible_to(user),
             not_(self._is_legacy_email_sent_clause()),
         )
         unread = q.filter(PayflowNotificationModel.read_at.is_(None)).count()
@@ -512,7 +569,7 @@ class PayflowNotificationService:
             self.db.query(PayflowNotificationModel)
             .filter(
                 PayflowNotificationModel.id == notification_id,
-                PayflowNotificationModel.user_id == user.id,
+                self._visible_to(user),
             )
             .first()
         )
@@ -572,6 +629,7 @@ class PayflowNotificationService:
                 strategy_id=row.id,
                 strategy_name=row.name,
                 client_id=row.client_id,
+                portfolio_id=row.portfolio_id,
                 send_mail=False,
             )
             total += len(created)
@@ -598,6 +656,7 @@ class PayflowNotificationService:
                 client_id=row.client_id,
                 channel=row.channel,
                 purpose=row.purpose,
+                account_id=row.account_id,
                 send_mail=False,
             )
             total += len(created)
@@ -611,6 +670,7 @@ class PayflowNotificationService:
             "body": row.body,
             "link": row.link,
             "client_id": row.client_id,
+            "account_id": row.account_id,
             "entity_type": row.entity_type,
             "entity_id": row.entity_id,
             "read": row.read_at is not None,

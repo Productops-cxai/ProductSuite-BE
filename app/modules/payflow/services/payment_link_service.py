@@ -257,6 +257,9 @@ class PayflowPaymentLinkService:
             # Allow revoke with same permission used for outbound send / ops.
             if not self.access.can(user, "view_collection_cases", row.client_id):
                 raise ForbiddenError("Not authorized to revoke payment links")
+        self.access.assert_record_in_scope(
+            user, row.client_id, row.account_id, "Payment link not found"
+        )
         self._refresh_expiry(row)
         if row.status in {
             PayflowPaymentLinkStatus.REVOKED.value,

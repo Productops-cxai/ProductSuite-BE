@@ -911,6 +911,7 @@ class PayflowReviewService:
     ) -> PayflowHumanReviewModel:
         row = self._get_row(review_id, for_update=True)
         self._assert_view(user, row.client_id)
+        self.access.assert_record_in_scope(user, row.client_id, row.account_id, "Review not found")
         if decide and not self.can_decide(user, row.client_id):
             raise ForbiddenError("Approve Human Reviews permission required")
         if modify and not self.can_modify(user, row.client_id):
@@ -988,6 +989,7 @@ class PayflowReviewService:
                 client_id=row.client_id,
                 entity_type="human_review",
                 entity_id=str(row.id),
+                account_id=row.account_id,
                 send_mail=False,
                 email_type="review_decided",
                 actor_user_id=actor.id,
@@ -1228,6 +1230,7 @@ class PayflowReviewService:
         if not account:
             raise NotFoundError("Account not found")
         self._assert_view(user, account.client_id)
+        self.access.assert_account_in_scope(user, account)
         if not self.can_decide(user, account.client_id) and not self.access.is_operations_admin(
             user
         ):
@@ -1377,6 +1380,10 @@ class PayflowReviewService:
                 assignee
             ):
                 raise ValidationAppError("Assignee does not have access to this client")
+            if not self.access.portfolio_scope(assignee).allows(
+                row.client_id, row.account.portfolio_id if row.account else None
+            ):
+                raise ValidationAppError("Assignee does not have access to this portfolio")
             name = name or assignee.full_name
         row.assigned_user_id = assignee_id
         row.assigned_supervisor = name

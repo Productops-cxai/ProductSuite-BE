@@ -351,6 +351,9 @@ class ComplianceRuleService:
     def _assert_edit(self, user: UserModel) -> None:
         if not (self.access.is_operations_admin(user) or self.access.can(user, "modify_governance")):
             raise ForbiddenError("Permission required: modify_governance")
+        # These rules apply to whole clients (or all of them), never to one portfolio.
+        if self.access.portfolio_scope(user).restricted_clients:
+            raise ForbiddenError("Your access covers only some portfolios")
 
     def _assert_admin(self, user: UserModel) -> None:
         if not self.access.is_operations_admin(user):

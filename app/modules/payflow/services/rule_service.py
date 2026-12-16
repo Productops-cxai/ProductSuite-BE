@@ -157,7 +157,9 @@ class PayflowRuleService:
     def can_create_for_client(self, user: UserModel, client_id: int) -> bool:
         if self.access.is_operations_admin(user):
             return True
-        return self.access.can(user, "create_edit_client_rules", client_id)
+        return self.access.can(
+            user, "create_edit_client_rules", client_id
+        ) and not self.access.portfolio_scope(user).is_restricted(client_id)
 
     def can_edit_rule(self, user: UserModel, rule: PayflowRuleModel) -> bool:
         if self.access.is_operations_admin(user):

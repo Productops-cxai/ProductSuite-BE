@@ -205,6 +205,10 @@ def _assert_client_permission(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Client access denied"
         )
+    try:
+        access.assert_client_wide(user, client_id)
+    except AppError as exc:
+        raise _map_error(exc) from exc
 
 
 def _assert_client_update_fields(
@@ -216,6 +220,7 @@ def _assert_client_update_fields(
     """edit_client covers all fields; otherwise enforce modify_* / assignment rules."""
     if not access.can_see_client(user, client_id):
         raise ForbiddenError("Client access denied")
+    access.assert_client_wide(user, client_id)
     keys = set(data.keys())
     if not keys:
         return
@@ -1611,13 +1616,17 @@ def list_ai_suggest_jobs(
     client see that the AI is still running, finished, was skipped or failed.
     """
     try:
-        _assert_view_client(AccessContextService(db), user, client_id)
+        access = AccessContextService(db)
+        _assert_view_client(access, user, client_id)
     except AppError as exc:
         raise _map_error(exc) from exc
     from app.modules.payflow.services.ai_suggest_job_service import AiSuggestJobService
 
     return AiSuggestJobService(db).list_jobs(
-        client_id=client_id, portfolio_id=portfolio_id, limit=limit
+        client_id=client_id,
+        portfolio_id=portfolio_id,
+        limit=limit,
+        scope=access.portfolio_scope(user),
     )
 
 
@@ -1637,7 +1646,9 @@ def start_suggest_workflows_job(
     from app.modules.payflow.services.ai_suggest_job_service import AiSuggestJobService
 
     try:
-        PayflowStrategyService(db)._assert_manage(user, payload.client_id)
+        PayflowStrategyService(db)._assert_manage(
+            user, payload.client_id, payload.portfolio_id
+        )
         service = AiSuggestJobService(db)
         job, started = service.start_manual(user, payload.client_id, payload.portfolio_id)
         if started:
@@ -1655,7 +1666,12 @@ def get_ai_suggest_job(job_id: int, user: RequirePayflowProduct, db: DbSession):
     try:
         if job is None:
             raise NotFoundError("AI suggest job not found")
-        _assert_view_client(AccessContextService(db), user, job["client_id"])
+        access = AccessContextService(db)
+        _assert_view_client(access, user, job["client_id"])
+        if job["portfolio_id"] is not None and not access.portfolio_scope(user).allows(
+            job["client_id"], job["portfolio_id"]
+        ):
+            raise NotFoundError("AI suggest job not found")
     except AppError as exc:
         raise _map_error(exc) from exc
     return job
@@ -2502,6 +2518,9 @@ def reassess_workflow_run(run_id: int, user: PayflowModifyGuideAi, db: DbSession
             raise NotFoundError("Workflow run not found")
         if not access.can(user, "modify_guide_ai_recommendation", int(run.client_id)):
             raise ForbiddenError("Client access denied")
+        access.assert_record_in_scope(
+            user, run.client_id, run.account_id, "Workflow run not found"
+        )
         job = AdaptiveWorkflowService(db).queue_manual_reassess(run_id)
         if not job:
             raise ValidationAppError(
@@ -2578,6 +2597,9 @@ def approve_adaptive_decision(
         access = AccessContextService(db)
         if not access.can(user, "approve_human_reviews", int(run.client_id)):
             raise ForbiddenError("Client access denied")
+        access.assert_record_in_scope(
+            user, run.client_id, run.account_id, "Adaptive decision not found"
+        )
         return AdaptiveWorkflowService(db).approve_decision(
             decision_id,
             user=user,
@@ -2617,6 +2639,9 @@ def modify_adaptive_decision(
             and access.can(user, "modify_guide_ai_recommendation", client_id)
         ):
             raise ForbiddenError("Client access denied")
+        access.assert_record_in_scope(
+            user, client_id, run.account_id, "Adaptive decision not found"
+        )
         return AdaptiveWorkflowService(db).modify_decision(
             decision_id,
             user=user,
@@ -2657,6 +2682,9 @@ def reject_adaptive_decision(
         access = AccessContextService(db)
         if not access.can(user, "approve_human_reviews", int(run.client_id)):
             raise ForbiddenError("Client access denied")
+        access.assert_record_in_scope(
+            user, run.client_id, run.account_id, "Adaptive decision not found"
+        )
         return AdaptiveWorkflowService(db).reject_decision(
             decision_id,
             user=user,
