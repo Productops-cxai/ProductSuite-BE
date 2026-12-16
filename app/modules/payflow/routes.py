@@ -585,7 +585,7 @@ def update_client(
             data["supervisor_user_ids"] = [str(u) for u in data["supervisor_user_ids"]]
         access = AccessContextService(db)
         _assert_client_update_fields(access, user, client_id, data)
-        return PayflowClientService(db).update_client(client_id, data)
+        return PayflowClientService(db).update_client(client_id, data, actor=user)
     except AppError as exc:
         raise _map_error(exc) from exc
 

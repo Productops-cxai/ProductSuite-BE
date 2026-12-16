@@ -16,6 +16,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
 from app.modules.payflow.services.import_progress import tick_progress
+from app.modules.payflow.services.replies.cleanup import (
+    purge_account_replies,
+    purge_client_replies,
+)
 from app.infrastructure.database.models import (
     PayflowAccountModel,
     PayflowAiSuggestJobModel,
@@ -658,7 +662,9 @@ class PayflowClientService:
                 "compliance rule mapping failed for client_id=%s", client.id
             )
 
-    def update_client(self, client_id: int, payload: dict[str, Any]) -> dict:
+    def update_client(
+        self, client_id: int, payload: dict[str, Any], *, actor: UserModel | None = None
+    ) -> dict:
         client = self._get_or_404(client_id)
         if client.status == PayflowClientStatus.ACTIVE.value:
             # Allow config updates after activation for non-identity fields;
@@ -793,6 +799,11 @@ class PayflowClientService:
             if not isinstance(comm_payload, dict):
                 raise ValidationAppError("communication_settings must be an object")
             client.communication_settings = dict(comm_payload)
+
+        if payload.get("inbound_reply_settings") is not None:
+            from app.modules.payflow.services.replies.acknowledgment import save_reply_settings
+
+            save_reply_settings(self.db, client, payload["inbound_reply_settings"], actor)
 
         if "communication_retention_days" in payload and payload["communication_retention_days"] is not None:
             from app.modules.payflow.services.communication_export_service import (
@@ -1245,6 +1256,7 @@ class PayflowClientService:
                 "label": f"{account.customer_name} ({account.account_reference})",
             }
         )
+        purge_account_replies(self.db, account.id)
         self.db.delete(account)
         return related
 
@@ -1375,6 +1387,7 @@ class PayflowClientService:
             # Comms/reviews for this client already removed above; remove any
             # leftover account-scoped rows then the account itself.
             related.extend(self._purge_account(account))
+        purge_client_replies(self.db, client_id)
 
         strategies = (
             self.db.query(PayflowStrategyModel)
@@ -3719,6 +3732,8 @@ class PayflowClientService:
         }
 
     def _detail(self, client: PayflowClientModel) -> dict:
+        from app.modules.payflow.services.replies.acknowledgment import reply_settings
+
         # Ensure relationships loaded
         client = self._get_or_404(client.id)
         summary = self._mapping_summary(client)
@@ -3762,6 +3777,7 @@ class PayflowClientService:
             "governance_rules": list(client.governance_rules or []),
             "payment_settings": dict(client.payment_settings or {}),
             "communication_settings": dict(client.communication_settings or {}),
+            "inbound_reply_settings": reply_settings(client),
             "communication_retention_days": (
                 int(client.communication_retention_days)
                 if client.communication_retention_days is not None

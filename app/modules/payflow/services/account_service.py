@@ -255,7 +255,9 @@ class PayflowAccountService:
             raise NotFoundError("Account not found")
         self._assert_account_permission(user, row.client_id)
         self.access.assert_account_in_scope(user, row)
-        return self._serialize(row)
+        from app.modules.payflow.services.replies.queries import ReplyQueries
+
+        return {**self._serialize(row), **ReplyQueries(self.db).case_fields(user, row)}
 
     def _empty_intake(self) -> dict[str, Any]:
         return {

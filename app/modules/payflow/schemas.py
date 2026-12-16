@@ -216,6 +216,8 @@ class UpdatePayflowClientRequest(BaseModel):
     # Portal options: allow_pay_in_full, allow_partial, allow_payment_plan, min amounts, plans.
     payment_settings: Optional[dict] = None
     communication_settings: Optional[dict] = None
+    # Automated acknowledgment of customer replies: enabled, wait_minutes, template.
+    inbound_reply_settings: Optional[dict] = None
     # FR-04 — days of communication history kept visible in search/export (default 30).
     communication_retention_days: Optional[int] = Field(default=None, ge=1, le=3650)
     # Required when shortening retention so existing rows become newly expired (FR-05).
@@ -1563,6 +1565,34 @@ class ResolveOperationalExceptionRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=1000)
 
 
+class CustomerReplyAcknowledgment(BaseModel):
+    status: str
+    label: str
+    reason: Optional[str] = None
+    due_at: Optional[datetime] = None
+    at: Optional[datetime] = None
+    minutes_left: Optional[int] = None
+    urgent: bool = False
+
+
+class CustomerReplyNotification(BaseModel):
+    conversation_id: int
+    conversation_code: str
+    customer_name: str
+    account_reference: str
+    client_name: str
+    portfolio_name: Optional[str] = None
+    preview: str
+    received_at: Optional[datetime] = None
+    reply_kind: Optional[str] = None  # new | further | reopened | reply_failed | review_*
+    acknowledgment: CustomerReplyAcknowledgment
+    conversation_status: str
+    resolved: bool = False
+    resolved_at: Optional[datetime] = None
+    resolved_reason: Optional[str] = None  # agent_replied | closed
+    resolved_by: Optional[str] = None
+
+
 class PayflowNotificationItem(BaseModel):
     id: int
     notification_type: str
@@ -1576,11 +1606,14 @@ class PayflowNotificationItem(BaseModel):
     read: bool = False
     read_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
+    # Only on notification_type "customer_reply".
+    customer_reply: Optional[CustomerReplyNotification] = None
 
 
 class PayflowNotificationsListResponse(BaseModel):
     notifications: List[PayflowNotificationItem]
     unread_count: int = 0
+    server_time: Optional[datetime] = None
 
 
 class DashboardKpiItem(BaseModel):

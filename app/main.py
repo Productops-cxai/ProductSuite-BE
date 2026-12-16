@@ -23,6 +23,7 @@ from app.modules.payflow.email_subject_routes import router as email_subject_rou
 from app.modules.payflow.routes import router as payflow_router
 from app.modules.payflow.reply_routes import router as reply_router
 from app.modules.payflow.sender_routes import router as sender_router
+from app.modules.payflow.inbound_webhook import router as inbound_webhook_router
 from app.modules.payflow.sendgrid_webhook import router as sendgrid_webhook_router
 from app.modules.payflow.stripe_webhook import router as stripe_webhook_router
 from app.modules.payflow.twilio_webhook import router as twilio_webhook_router
@@ -156,6 +157,7 @@ app.include_router(reply_router)
 app.include_router(compliance_router)
 app.include_router(email_subject_router)
 app.include_router(sendgrid_webhook_router)
+app.include_router(inbound_webhook_router)
 app.include_router(twilio_webhook_router)
 app.include_router(stripe_webhook_router)
 

@@ -302,6 +302,8 @@ class PayflowNotificationType(str, Enum):
     PAYMENT_FAILED = "payment_failed"
     # The automatic email-performance check stored AI proposals for a workflow
     EMAIL_PROPOSALS_READY = "email_proposals_ready"
+    # A customer answered one of our emails
+    CUSTOMER_REPLY = "customer_reply"
 
 
 class PayflowWorkflowRunStatus(str, Enum):
@@ -328,6 +330,8 @@ class PayflowWorkflowJobType(str, Enum):
     RESUME_RUN = "resume_run"
     GAP_FILL = "gap_fill"
     REASSESS_RUN = "reassess_run"
+    PROCESS_INBOUND_EMAIL = "process_inbound_email"
+    SEND_ACKNOWLEDGMENT = "send_acknowledgment"
 
 
 class PayflowOnboardingStepStatus(str, Enum):

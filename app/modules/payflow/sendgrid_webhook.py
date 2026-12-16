@@ -12,7 +12,11 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.infrastructure.database.models import PayflowCommunicationModel
+from app.infrastructure.database.models import (
+    PayflowCommunicationModel,
+    PayflowConversationMessageModel,
+    PayflowConversationModel,
+)
 from app.infrastructure.database.session import SessionLocal
 from app.modules.payflow.services.communication_service import PayflowCommunicationService
 from app.modules.payflow.services.email_provider_service import PayflowEmailProviderService
@@ -101,12 +105,31 @@ def _custom_arg(ev: dict[str, Any], key: str) -> str | None:
     return None
 
 
+def _reply_id(ev: dict[str, Any]) -> int | None:
+    """The conversation message this event is about, if it is about one."""
+    raw = _custom_arg(ev, "conversation_message_id")
+    return int(raw) if raw and raw.isdigit() else None
+
+
 def _resolve_client_webhook_keys(db: Session, events: list[Any]) -> list[str]:
     """Collect per-client webhook verification keys from communication custom args."""
     client_ids: set[int] = set()
     for ev in events:
         if not isinstance(ev, dict):
             continue
+        reply_id = _reply_id(ev)
+        if reply_id:
+            owner = (
+                db.query(PayflowConversationModel.client_id)
+                .join(
+                    PayflowConversationMessageModel,
+                    PayflowConversationMessageModel.conversation_id == PayflowConversationModel.id,
+                )
+                .filter(PayflowConversationMessageModel.id == reply_id)
+                .first()
+            )
+            if owner:
+                client_ids.add(owner[0])
         cid_raw = _custom_arg(ev, "communication_id")
         code = _custom_arg(ev, "communication_code")
         row: PayflowCommunicationModel | None = None
@@ -163,12 +186,21 @@ async def sendgrid_event_webhook(
         ):
             raise HTTPException(status_code=401, detail="Invalid SendGrid webhook signature")
 
+        from app.modules.payflow.services.replies.sending import ReplySendService
+
         svc = PayflowCommunicationService(db)
         for ev in events:
             if not isinstance(ev, dict):
                 continue
             event_type = str(ev.get("event") or "").lower()
             if not event_type:
+                continue
+            reply_id = _reply_id(ev)
+            if reply_id:
+                known = ReplySendService(db).apply_delivery_event(
+                    reply_id, event_type, str(ev.get("reason") or "") or None
+                )
+                processed, unmatched = processed + known, unmatched + (not known)
                 continue
             cid_raw = _custom_arg(ev, "communication_id")
             code = _custom_arg(ev, "communication_code")
