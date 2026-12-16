@@ -30,6 +30,11 @@ from app.infrastructure.database.models import (
 )
 from app.infrastructure.database.schema_sync import sync_schema
 from app.infrastructure.database.session import SessionLocal, engine
+from app.shared.payflow_permissions import (
+    COLLECTION_AGENT_PERMISSIONS,
+    REPLY_PERMISSION_NAMES,
+    REPLY_PERMISSIONS,
+)
 from app.shared.enums import (
     EntitlementStatus,
     MenuContext,
@@ -76,6 +81,11 @@ _PERMISSION_SEED: list[tuple[str, str, str, int]] = [
     # Administration
     ("manage_users", "Manage Users & Roles", "administration", 60),
     ("manage_integrations", "Manage Integrations", "administration", 61),
+    # Customer replies
+    *(
+        (code, name, "customer_replies", 70 + index)
+        for index, (code, name) in enumerate(REPLY_PERMISSION_NAMES)
+    ),
 ]
 
 # Built-in Supervisor keeps the same operational view set (no create/delete admin).
@@ -92,6 +102,7 @@ _SUPERVISOR_PERMISSION_CODES = [
     "approve_human_reviews",
     "view_rules",
     "view_analytics",
+    *REPLY_PERMISSIONS,
 ]
 
 # section_key, label, sort, items:
@@ -306,8 +317,8 @@ class DatabaseSeeder:
             self._seed_platform_menus(db)
             self._seed_super_admin(db)
             self._seed_org_entitlements(db)
-            self._seed_payflow_permissions(db)
-            self._seed_payflow_roles(db)
+            new_permissions = self._seed_payflow_permissions(db)
+            self._seed_payflow_roles(db, new_permissions)
             self._seed_payflow_menus(db)
             self._backfill_payflow_ops_admin_memberships(db)
             db.commit()
@@ -611,7 +622,9 @@ class DatabaseSeeder:
                 )
         db.flush()
 
-    def _seed_payflow_permissions(self, db: Session) -> None:
+    def _seed_payflow_permissions(self, db: Session) -> set[str]:
+        """Returns the codes added by this run (existing roles get those once)."""
+        created: set[str] = set()
         for code, name, group_key, sort_order in _PERMISSION_SEED:
             if not db.query(PayflowPermissionModel).filter(PayflowPermissionModel.code == code).first():
                 db.add(
@@ -622,9 +635,13 @@ class DatabaseSeeder:
                         sort_order=sort_order,
                     )
                 )
+                created.add(code)
         db.flush()
+        return created
 
-    def _seed_payflow_roles(self, db: Session) -> None:
+    def _seed_payflow_roles(
+        self, db: Session, new_permissions: set[str] | None = None
+    ) -> None:
         perms = {p.code: p for p in db.query(PayflowPermissionModel).all()}
 
         admin = (
@@ -693,8 +710,34 @@ class DatabaseSeeder:
                     "send_communications",
                     "view_operational_exceptions",
                     "manage_operational_exceptions",
+                    # Only in the run that adds them, so an admin can take them away.
+                    *(c for c in REPLY_PERMISSIONS if c in (new_permissions or set())),
                 ],
             )
+
+        agent = (
+            db.query(PayflowRoleModel)
+            .filter(PayflowRoleModel.code == PayflowRoleCode.COLLECTION_AGENT.value)
+            .first()
+        )
+        if agent is None:
+            agent = PayflowRoleModel(code=PayflowRoleCode.COLLECTION_AGENT.value)
+            db.add(agent)
+        if not agent.is_built_in:
+            # New, or a custom role of the same name made before this one existed:
+            # its users keep it, with the standard permissions.
+            agent.name = "Collection Agent"
+            agent.scope = PayflowRoleScope.CLIENT_SCOPED.value
+            agent.description = (
+                "Answers customer replies for assigned clients. Cannot change configuration, "
+                "rules, workflows or users, or approve human reviews."
+            )
+            agent.is_built_in = True
+            db.flush()
+            db.query(PayflowRolePermissionModel).filter(
+                PayflowRolePermissionModel.payflow_role_id == agent.id
+            ).delete(synchronize_session=False)
+            ensure_role_perms(agent, list(COLLECTION_AGENT_PERMISSIONS))
         db.flush()
 
     def _seed_payflow_menus(self, db: Session) -> None:

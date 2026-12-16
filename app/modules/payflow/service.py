@@ -33,6 +33,7 @@ from app.shared.deletion import (
     record_deletion,
     snapshot_model,
 )
+from app.shared.payflow_permissions import COLLECTION_AGENT_ALLOWED
 from app.shared.enums import (
     EntitlementStatus,
     PayflowRoleCode,
@@ -555,6 +556,7 @@ class PayflowUserService:
             "analytics": "ANALYTICS",
             "client_configuration": "CLIENT CONFIGURATION",
             "administration": "ADMINISTRATION",
+            "customer_replies": "CUSTOMER REPLIES",
         }
         rows = (
             self.db.query(PayflowPermissionModel)
@@ -704,6 +706,12 @@ class PayflowUserService:
         if permission_codes is not None:
             if not permission_codes:
                 raise ValidationAppError("Select at least one permission")
+            if role.code == PayflowRoleCode.COLLECTION_AGENT.value:
+                refused = sorted(set(permission_codes) - COLLECTION_AGENT_ALLOWED)
+                if refused:
+                    raise ValidationAppError(
+                        "The Collection Agent role cannot hold: " + ", ".join(refused)
+                    )
             all_perms = {
                 p.code: p for p in self.db.query(PayflowPermissionModel).all()
             }

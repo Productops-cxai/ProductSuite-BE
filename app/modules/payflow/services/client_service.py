@@ -3306,6 +3306,21 @@ class PayflowClientService:
             )
         return result
 
+    @staticmethod
+    def _has_supervisor(client: PayflowClientModel) -> bool:
+        """Someone who can supervise the client. Collection Agents only answer replies."""
+        for a in client.assignments or []:
+            if not a.membership or not a.membership.user:
+                continue
+            role = a.membership.role
+            if role and (
+                role.scope == PayflowRoleScope.PLATFORM_WIDE.value
+                or role.code == PayflowRoleCode.COLLECTION_AGENT.value
+            ):
+                continue
+            return True
+        return False
+
     def _mapping_summary(self, client: PayflowClientModel) -> dict:
         mappings = list(client.field_mappings or [])
         mapped = sum(
@@ -3367,7 +3382,6 @@ class PayflowClientService:
         return issues
 
     def _onboarding_progress(self, client: PayflowClientModel) -> dict:
-        supervisors = self._supervisors(client)
         portfolio_count = len(client.portfolios or [])
 
         profile_ok = len(self._profile_issues(client)) == 0
@@ -3379,7 +3393,7 @@ class PayflowClientService:
         )
         branding_ok = len(self._branding_issues(client)) == 0
         ai_ok = bool(client.ai_mode)
-        supervisors_ok = len(supervisors) > 0
+        supervisors_ok = self._has_supervisor(client)
         activation_ok = client.status == PayflowClientStatus.ACTIVE.value
         # Data Mapping is system-fixed (Administration → System Mapping) — not a client journey step.
 
@@ -3617,7 +3631,7 @@ class PayflowClientService:
         ):
             blockers.append("A primary data source has not been selected")
         blockers.extend(self._branding_issues(client))
-        if not self._supervisors(client):
+        if not self._has_supervisor(client):
             blockers.append("Assign at least one supervisor")
         return blockers
 
