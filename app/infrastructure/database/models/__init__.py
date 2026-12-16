@@ -1698,8 +1698,16 @@ class PayflowUserClientAssignmentModel(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+    # False = every portfolio of the client. True = only ``portfolios`` (none = nothing).
+    portfolio_restricted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     membership = relationship("PayflowUserMembershipModel", back_populates="client_assignments")
     client = relationship("PayflowClientModel", back_populates="assignments")
+    portfolios = relationship(
+        "PayflowUserPortfolioAssignmentModel",
+        back_populates="assignment",
+        cascade="all, delete-orphan",
+    )
     permissions = relationship(
         "PayflowUserClientPermissionModel",
         back_populates="assignment",
@@ -2370,6 +2378,11 @@ class PayflowSegmentationConfigVersionModel(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
 
+
+# Customer replies (own module; imported here so create_all sees the tables)
+from app.infrastructure.database.models.replies import (  # noqa: E402,F401
+    PayflowUserPortfolioAssignmentModel,
+)
 
 # Backward-compatible aliases
 # ---------------------------------------------------------------------------

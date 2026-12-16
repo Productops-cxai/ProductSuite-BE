@@ -121,3 +121,26 @@ def reply_world(db_session):
         acc_none=make_account(db, x, None, "X0-1"),
         acc_y=make_account(db, y, east, "YE-1"),
     )
+
+
+def restrict(db, user: UserModel, client, portfolios) -> None:
+    """Limit the user to these portfolios of the client."""
+    from app.infrastructure.database.models import PayflowUserPortfolioAssignmentModel
+
+    assignment = (
+        db.query(PayflowUserClientAssignmentModel)
+        .join(PayflowUserMembershipModel)
+        .filter(
+            PayflowUserMembershipModel.user_id == user.id,
+            PayflowUserClientAssignmentModel.client_id == client.id,
+        )
+        .one()
+    )
+    assignment.portfolio_restricted = True
+    for portfolio in portfolios:
+        db.add(
+            PayflowUserPortfolioAssignmentModel(
+                assignment_id=assignment.id, portfolio_id=portfolio.id
+            )
+        )
+    db.commit()

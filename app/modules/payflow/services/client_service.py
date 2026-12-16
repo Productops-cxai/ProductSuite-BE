@@ -35,6 +35,7 @@ from app.infrastructure.database.models import (
     PayflowUserClientAssignmentModel,
     PayflowUserClientPermissionModel,
     PayflowUserMembershipModel,
+    PayflowUserPortfolioAssignmentModel,
     UserModel,
 )
 from app.shared.postal import is_valid_postal_code, normalize_postal_code, postal_code_hint
@@ -1286,6 +1287,10 @@ class PayflowClientService:
                 {"entity_type": "workflow", "id": str(strategy.id), "label": strategy.name}
             )
             self.db.delete(strategy)
+        # Users limited to this portfolio keep their limit; they just lose this one.
+        self.db.query(PayflowUserPortfolioAssignmentModel).filter(
+            PayflowUserPortfolioAssignmentModel.portfolio_id == portfolio_id
+        ).delete(synchronize_session=False)
         record_deletion(
             self.db,
             actor=actor,
@@ -3301,6 +3306,9 @@ class PayflowClientService:
                     "status": m.user.status,
                     "short_name": (m.user.full_name or "").split()[0] if m.user.full_name else "",
                     "role_name": m.role.name if m.role else None,
+                    "role_code": m.role.code if m.role else None,
+                    "portfolio_restricted": bool(a.portfolio_restricted),
+                    "portfolio_ids": sorted(p.portfolio_id for p in a.portfolios),
                     "permission_names": sorted(set(perm_names)),
                 }
             )
