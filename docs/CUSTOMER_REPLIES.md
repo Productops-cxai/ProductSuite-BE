@@ -429,23 +429,36 @@ Beside the client's SendGrid settings. Do not show it for Third Party clients.
 `GET /payflow/clients/{id}/reply-domain`
 
 ```json
-{"hostname": "reply.client-x.example", "status": "dns_pending", "mx": {"host": "reply.client-x.example", "value": "mx.sendgrid.net", "priority": 10}, "warning": "Add this MX record on the reply subdomain only. On the main domain it would stop the company's normal email.", "last_error": null, "verified_at": null, "active_hostname": "reply.payflow.example"}
+{"hostname": "reply.client-x.example", "status": "dns_pending", "mx": {"host": "reply.client-x.example", "value": "mx.sendgrid.net", "priority": 10}, "warning": "Add this MX record on the reply subdomain only. On the main domain it would stop the company's normal email.", "last_error": null, "error_code": null, "failed_stage": null, "test_started_at": null, "verified_at": null, "active_hostname": "reply.payflow.example"}
 ```
 
 | `status` | Show |
 |---|---|
 | `not_set_up` | Button "Set up" |
 | `dns_pending` | The MX record with copy buttons, the `warning`, button "Test" |
-| `testing` | "Waiting for the test email"; refresh every 10 seconds, up to 15 minutes |
+| `testing` | "Waiting for the test email"; refresh every 10 seconds, up to 15 minutes. Draw the progress from `test_started_at` |
 | `verified` | Green, with `verified_at` |
-| `failed` | `last_error` and "Test" again |
+| `failed` | `last_error` and "Retry". `failed_stage` says what Retry repeats: `setup` (Set up) or `test` (Test) |
 | `not_applicable` | Hide the card |
 
-`active_hostname` is where answers go right now: PayFlow's own domain until this one is verified.
+`active_hostname` is where answers to new emails go right now: PayFlow's own domain until this one is
+verified. After that a new setup or test, even a failed one, does not change it. If the client changes its
+primary sender domain, the old reply domain stays active until the new one is verified, and it keeps
+receiving answers to earlier emails. So `status` can be `failed` while the client's own domain is active:
+show both.
+
+`error_code` after a failed test: `mx_incorrect` (the MX record is missing or wrong), `test_timed_out`,
+`raw_message_missing` (a setting made by hand in SendGrid is wrong). After a failed setup: the `code` from
+the table below.
 
 - `POST /payflow/clients/{id}/reply-domain` `{}`: set up. Safe to repeat. With a new public key or a new
   SendGrid account the status goes back to `dns_pending`, so press Test again.
 - `POST /payflow/clients/{id}/reply-domain/test`: send the test email. Both return the same object.
+- `GET /payflow/clients/{id}/reply-domain/history`: the audit history, newest first (200 at most).
+  `{"items": [{"action": "test_failed", "label": "Reply domain test failed", "hostname": "reply.client-x.example", "actor": "PayFlow", "at": "2026-12-16T15:20:00Z", "reason": "mx_incorrect"}]}`.
+  Actions: `set_up`, `settings_changed`, `setup_failed`, `test_started`, `verified`, `test_failed`.
+
+Set up, Test and history need `edit_client`, as the sender settings do. Others see the card without them.
 
 | Error | Show |
 |---|---|
@@ -459,8 +472,9 @@ Beside the client's SendGrid settings. Do not show it for Third Party clients.
 | 409 `hostname_in_use` | `message` |
 | 502 `sendgrid_unavailable`, `test_email_failed` | Try again |
 
-PayFlow's own domain has the same three for Operations Admins: `GET /payflow/reply-domain`,
-`POST /payflow/reply-domain`, `POST /payflow/reply-domain/test`. No screen is needed.
+PayFlow's own domain has the same four for Operations Admins: `GET /payflow/reply-domain`,
+`POST /payflow/reply-domain`, `POST /payflow/reply-domain/test`, `GET /payflow/reply-domain/history`.
+No screen is needed.
 
 ---
 
@@ -538,6 +552,6 @@ buttons (hide or disable them until the AI part exists).
 | | 13 | B4, B8 |
 | | 14, 15, 16 | B6, B7 |
 | | 17 | Error tables |
-| | 19, 20, 21 (Reply Domain card) | B8 |
-| Collection Agent | 1 to 8, 10 | B9, B1 |
+| | 19 to 27 (Reply Domain card) | B8 |
+| Collection Agent | 1 to 8, 10, 11 | B9, B1, B8 |
 | Notifications | 1 to 11 | B10 |

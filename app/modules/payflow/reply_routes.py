@@ -32,6 +32,7 @@ from app.modules.payflow.reply_schemas import (
     PortfolioAccessResponse,
     ReadRequest,
     ReadResponse,
+    ReplyDomainHistory,
     ReplyDomainResponse,
     ReplyDomainSetupRequest,
     ReplyRequest,
@@ -117,7 +118,7 @@ def set_up_reply_domain(
     try:
         _client_for(db, user, client_id, "edit_client")
         service = InboundEndpointService(db)
-        service.setup(client_id, public_key=payload.public_key)
+        service.setup(client_id, public_key=payload.public_key, user=user)
         return service.view(client_id)
     except AppError as exc:
         raise map_reply_error(exc) from exc
@@ -128,10 +129,24 @@ def check_reply_domain(client_id: int, user: RequirePayflowProduct, db: DbSessio
     try:
         _client_for(db, user, client_id, "edit_client")
         service = InboundEndpointService(db)
-        service.start_test(client_id)
+        service.start_test(client_id, user=user)
         return service.view(client_id)
     except AppError as exc:
         raise map_reply_error(exc) from exc
+
+
+@router.get("/clients/{client_id}/reply-domain/history", response_model=ReplyDomainHistory)
+def get_reply_domain_history(client_id: int, user: RequirePayflowProduct, db: DbSession):
+    try:
+        _client_for(db, user, client_id, "edit_client")
+        return {"items": InboundEndpointService(db).history(client_id)}
+    except AppError as exc:
+        raise map_reply_error(exc) from exc
+
+
+@router.get("/reply-domain/history", response_model=ReplyDomainHistory)
+def get_payflow_reply_domain_history(_: PayflowOpsAdmin, db: DbSession):
+    return {"items": InboundEndpointService(db).history(None)}
 
 
 @router.get("/reply-domain", response_model=ReplyDomainResponse)
@@ -141,21 +156,21 @@ def get_payflow_reply_domain(_: PayflowOpsAdmin, db: DbSession):
 
 @router.post("/reply-domain", response_model=ReplyDomainResponse)
 def set_up_payflow_reply_domain(
-    payload: ReplyDomainSetupRequest, _: PayflowOpsAdmin, db: DbSession
+    payload: ReplyDomainSetupRequest, user: PayflowOpsAdmin, db: DbSession
 ):
     try:
         service = InboundEndpointService(db)
-        service.setup(None, public_key=payload.public_key)
+        service.setup(None, public_key=payload.public_key, user=user)
         return service.view(None)
     except AppError as exc:
         raise map_reply_error(exc) from exc
 
 
 @router.post("/reply-domain/test", response_model=ReplyDomainResponse)
-def check_payflow_reply_domain(_: PayflowOpsAdmin, db: DbSession):
+def check_payflow_reply_domain(user: PayflowOpsAdmin, db: DbSession):
     try:
         service = InboundEndpointService(db)
-        service.start_test(None)
+        service.start_test(None, user=user)
         return service.view(None)
     except AppError as exc:
         raise map_reply_error(exc) from exc

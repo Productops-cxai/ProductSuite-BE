@@ -1,12 +1,14 @@
 """Reply domains: setup in SendGrid, the test email, and which hostname an email uses."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app.core.config import settings
 from app.infrastructure.database.models import PayflowInboundEndpointModel as Endpoint
 from app.infrastructure.database.models import PayflowClientSenderIdentityModel
+from app.infrastructure.database.models import PayflowReplyDomainAuditModel as DomainAudit
+from app.modules.payflow.services.replies import endpoints
 from app.modules.payflow.services.replies.endpoints import InboundEndpointService
 from tests.replies_support import (  # noqa: F401
     FakeSendGrid,
@@ -34,6 +36,8 @@ def dom(reply_world, client, monkeypatch, sent_emails):  # noqa: F811
     monkeypatch.setattr(settings, "INBOUND_REPLY_DOMAIN", "reply.payflow.example")
     make_first_party(w.db, w.x, monkeypatch)
     w.grid = FakeSendGrid(monkeypatch)
+    w.mx = [endpoints.MX_VALUE]  # what DNS answers; None: DNS cannot be reached
+    monkeypatch.setattr(endpoints, "find_mx", lambda hostname: w.mx)
     w.sent = sent_emails
     w.client = client
     w.ops = auth(login(client, make_user(w.db, "opsadmin@example.com", "operations_admin")))
@@ -48,6 +52,33 @@ def setup(w, **body):
 def endpoint(w):
     w.db.expire_all()
     return w.db.query(Endpoint).filter_by(client_id=w.x.id).one()
+
+
+def prove(w):
+    """As if the test email came back."""
+    row = endpoint(w)
+    row.status, row.verified_at = "verified", datetime.now(timezone.utc)
+    w.db.commit()
+
+
+def time_out(w, client_id):
+    service = InboundEndpointService(w.db)
+    service.start_test(client_id)
+    row = service.get(client_id)
+    row.test_started_at -= timedelta(minutes=16)
+    w.db.commit()
+    assert service.expire_tests() == 1
+
+
+def new_primary_domain(w, domain="new.example"):
+    w.db.query(PayflowClientSenderIdentityModel).filter_by(
+        client_id=w.x.id, is_primary=True
+    ).update({"domain": domain})
+    w.db.commit()
+
+
+def history(w):
+    return w.client.get(f"{w.url}/history", headers=w.ops).json()["items"]
 
 
 def test_before_setup_shows_the_hostname_it_will_use(dom):
@@ -110,8 +141,7 @@ def test_setup_twice_keeps_one_endpoint(dom):
     setup(dom)
     first = endpoint(dom)
     key = first.endpoint_key
-    first.status = "verified"
-    dom.db.commit()
+    prove(dom)
     assert setup(dom).json()["status"] == "verified"
     assert endpoint(dom).endpoint_key == key
     assert dom.grid.policies == 1
@@ -185,6 +215,37 @@ def test_test_times_out_after_15_minutes_naming_mx(dom):
     assert f"MX {HOST} -> mx.sendgrid.net" in row.last_error
 
 
+@pytest.mark.parametrize(
+    ("found", "code"),
+    [
+        ([], "mx_incorrect"), (["mail.other.example"], "mx_incorrect"),
+        (["mx.sendgrid.net"], "test_timed_out"), (None, "test_timed_out"),
+    ],
+)  # fmt: skip
+def test_failed_test_says_whether_the_mx_record_is_wrong(dom, found, code):
+    setup(dom)
+    dom.mx = found
+    time_out(dom, dom.x.id)
+    body = dom.client.get(dom.url, headers=dom.ops).json()
+    assert (body["status"], body["error_code"], body["failed_stage"]) == ("failed", code, "test")
+    assert body["last_error"]
+
+
+def test_failed_setup_is_still_shown_after_a_reload(dom):
+    dom.grid.refuse = 403
+    setup(dom)
+    body = dom.client.get(dom.url, headers=dom.ops).json()
+    assert (body["status"], body["failed_stage"]) == ("failed", "setup")
+    assert body["error_code"] == "sendgrid_permission_missing" and body["last_error"]
+    refused = dom.client.post(f"{dom.url}/test", headers=dom.ops)
+    assert refused.json()["detail"]["code"] == "reply_domain_not_set_up"
+    dom.grid.refuse = None
+    body = setup(dom).json()
+    assert (body["status"], body["last_error"], body["error_code"], body["failed_stage"]) == (
+        "dns_pending", None, None, None
+    )  # fmt: skip
+
+
 def test_first_party_uses_payflow_host_until_verified(dom):
     service = InboundEndpointService(dom.db)
     assert service.host_for(dom.x) is None  # nothing is verified yet
@@ -192,9 +253,7 @@ def test_first_party_uses_payflow_host_until_verified(dom):
     assert service.host_for(dom.x).hostname == "reply.payflow.example"
     setup(dom)
     assert service.host_for(dom.x).hostname == "reply.payflow.example"
-    row = endpoint(dom)
-    row.status = "verified"
-    dom.db.commit()
+    prove(dom)
     assert service.host_for(dom.x).hostname == HOST
 
 
@@ -216,16 +275,114 @@ def test_server_without_reply_domain_never_uses_payflows(dom, monkeypatch):
     assert InboundEndpointService(dom.db).host_for(dom.x) is None
 
 
-def test_failed_retest_of_verified_domain_falls_back(dom):
+def test_verified_domain_stays_in_use_while_tested_again(dom):
     verified_endpoint(dom.db, None, "reply.payflow.example")
     verified_endpoint(dom.db, dom.x, HOST)
     service = InboundEndpointService(dom.db)
     service.start_test(dom.x.id)
-    row = endpoint(dom)
-    row.test_started_at -= timedelta(minutes=16)
+    assert service.host_for(dom.x).hostname == HOST
+    endpoint(dom).test_started_at -= timedelta(minutes=16)
     dom.db.commit()
     service.expire_tests()
-    assert service.host_for(dom.x).hostname == "reply.payflow.example"
+    assert endpoint(dom).status == "failed"
+    assert service.host_for(dom.x).hostname == HOST
+    assert service.view(dom.x.id)["active_hostname"] == HOST
+
+
+def test_payflows_domain_stays_in_use_while_tested_again(dom):
+    verified_endpoint(dom.db, None, "reply.payflow.example")
+    service = InboundEndpointService(dom.db)
+    service.start_test(None)
+    assert service.host_for(None).hostname == "reply.payflow.example"
+    time_out(dom, None)
+    assert service.host_for(None).hostname == "reply.payflow.example"
+
+
+def test_failed_setup_keeps_the_verified_domain_in_use(dom):
+    setup(dom)
+    prove(dom)
+    dom.grid.refuse = 500
+    assert setup(dom).status_code == 502
+    body = dom.client.get(dom.url, headers=dom.ops).json()
+    assert (body["status"], body["active_hostname"]) == ("failed", HOST)
+
+
+def test_old_domain_stays_in_use_until_the_new_one_is_verified(dom):
+    service = InboundEndpointService(dom.db)
+    setup(dom)
+    prove(dom)
+    old = endpoint(dom).endpoint_key
+    new_primary_domain(dom)
+    dom.grid.refuse = 500
+    setup(dom)
+    body = dom.client.get(dom.url, headers=dom.ops).json()
+    assert (body["hostname"], body["status"]) == ("reply.new.example", "failed")
+    assert (body["verified_at"], body["active_hostname"]) == (None, HOST)
+    dom.grid.refuse = None
+    body = setup(dom).json()
+    assert (body["status"], body["active_hostname"]) == ("dns_pending", HOST)
+    dom.client.post(f"{dom.url}/test", headers=dom.ops)
+    new = service.get(dom.x.id)
+    service.complete_test(new, new.verify_code)
+    body = dom.client.get(dom.url, headers=dom.ops).json()
+    assert (body["status"], body["active_hostname"]) == ("verified", "reply.new.example")
+    # Answers to emails sent earlier still arrive at the old address.
+    assert dom.db.query(Endpoint).filter_by(client_id=dom.x.id, endpoint_key=old).count() == 1
+
+
+def test_going_back_to_an_earlier_domain_needs_a_new_test(dom):
+    setup(dom)
+    prove(dom)
+    new_primary_domain(dom)
+    setup(dom)
+    service = InboundEndpointService(dom.db)
+    row = service.get(dom.x.id)
+    row.status, row.verified_at = "verified", datetime.now(timezone.utc)
+    dom.db.commit()
+    new_primary_domain(dom, HOST.removeprefix("reply."))
+    body = setup(dom).json()
+    assert (body["hostname"], body["status"], body["verified_at"]) == (HOST, "dns_pending", None)
+    assert body["active_hostname"] == "reply.new.example"
+
+
+def test_history_records_who_did_what(dom):
+    dom.grid.refuse = 500
+    setup(dom)
+    dom.grid.refuse = None
+    setup(dom)
+    dom.mx = []
+    time_out(dom, dom.x.id)
+    dom.client.post(f"{dom.url}/test", headers=dom.ops)
+    service = InboundEndpointService(dom.db)
+    row = endpoint(dom)
+    service.complete_test(row, row.verify_code)
+    setup(dom, public_key=KEY)
+    items = history(dom)
+    assert [(i["action"], i["reason"]) for i in items] == [
+        ("settings_changed", None), ("verified", None), ("test_started", None),
+        ("test_failed", "mx_incorrect"), ("test_started", None), ("set_up", None),
+        ("setup_failed", "sendgrid_unavailable"),
+    ]  # fmt: skip
+    assert items[0]["actor"] and items[1]["actor"] == "PayFlow"
+    assert {i["hostname"] for i in items} == {HOST} and all(i["label"] and i["at"] for i in items)
+
+
+def test_refused_setup_is_in_the_history(dom):
+    verified_endpoint(dom.db, dom.y, HOST)
+    setup(dom)
+    (item,) = history(dom)
+    assert (item["action"], item["reason"]) == ("setup_failed", "hostname_in_use")
+
+
+def test_history_access(dom):
+    setup(dom)
+    agent = auth(login(dom.client, make_user(dom.db, "a@example.com", "collection_agent", [dom.x])))
+    assert dom.client.get(f"{dom.url}/history", headers=agent).status_code == 403
+    assert dom.client.get("/payflow/reply-domain/history", headers=agent).status_code == 403
+    dom.client.post("/payflow/reply-domain", headers=dom.ops, json={})
+    items = dom.client.get("/payflow/reply-domain/history", headers=dom.ops).json()["items"]
+    assert [i["hostname"] for i in items] == ["reply.payflow.example"]
+    assert dom.db.query(DomainAudit).count() == 2
 
 
 def test_payflow_own_domain_is_for_operations_admin(dom):
@@ -249,8 +406,7 @@ def test_client_domain_access(dom):
 
 def test_wrong_public_key_is_refused(dom):
     setup(dom)
-    endpoint(dom).status = "verified"
-    dom.db.commit()
+    prove(dom)
     for wrong in ("garbage", "https://api.payflow.example", "YWJj"):
         response = setup(dom, public_key=wrong)
         assert (response.status_code, response.json()["detail"]["code"]) == (400, "invalid_public_key")
@@ -258,16 +414,14 @@ def test_wrong_public_key_is_refused(dom):
 
 
 def test_new_signature_has_to_be_tested_again(dom):
-    """With another key SendGrid's deliveries may be refused, so nothing may point here yet."""
+    """Until then deliveries with the proven key are accepted too, so no answer is lost."""
     verified_endpoint(dom.db, None, "reply.payflow.example")
     setup(dom)
-    endpoint(dom).status = "verified"
-    dom.db.commit()
+    prove(dom)
     body = setup(dom, public_key=KEY).json()
-    assert (body["status"], body["verified_at"]) == ("dns_pending", None)
-    assert body["active_hostname"] == "reply.payflow.example"
-    endpoint(dom).status = "verified"
-    dom.db.commit()
+    assert (body["status"], body["active_hostname"]) == ("dns_pending", HOST)
+    assert (endpoint(dom).public_key, endpoint(dom).previous_public_key) == (KEY, "public-key-1")
+    prove(dom)
     assert setup(dom, public_key=KEY).json()["status"] == "verified"  # the same key again
     dom.grid.settings.clear()
     dom.grid.known_policies.clear()

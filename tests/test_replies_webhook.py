@@ -91,6 +91,18 @@ def test_key_from_another_endpoint_401(w):
     assert nothing_saved(w)
 
 
+def test_old_key_is_accepted_until_the_new_one_is_proven(w):
+    old, new = w.key, SigningKey()
+    w.endpoint.public_key, w.endpoint.previous_public_key = new.public, old.public
+    w.endpoint.verify_code = "c" * 26
+    w.db.commit()
+    assert post(w, key=old).status_code == 200
+    assert post(w, to=[f"verify-{'c' * 26}@{HOST}"], key=new).status_code == 200
+    w.db.expire_all()
+    assert w.endpoint.previous_public_key is None
+    assert post(w, key=old).status_code == 401
+
+
 def test_missing_public_key_refused_in_production(w, monkeypatch):
     w.endpoint.public_key = None
     w.db.commit()
@@ -124,7 +136,8 @@ def test_parsed_instead_of_raw_delivery_is_explained(w):
     """The SendGrid setting was made by hand without "raw message"."""
     assert post(w, field="text").status_code == 400
     w.db.expire_all()
-    assert "raw" in w.db.get(Endpoint, w.endpoint.id).last_error
+    row = w.db.get(Endpoint, w.endpoint.id)
+    assert "raw" in row.last_error and row.last_error_code == "raw_message_missing"
     assert nothing_saved(w)
 
 

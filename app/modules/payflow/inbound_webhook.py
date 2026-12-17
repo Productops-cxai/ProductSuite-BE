@@ -45,7 +45,8 @@ def _receive(db: Session, endpoint_key: str, raw: bytes, headers: dict[str, str]
     )
     if endpoint is None:
         raise HTTPException(status_code=404, detail="Not found")
-    if not _signature_ok(endpoint, raw, headers):
+    key_used = _signing_key(endpoint, raw, headers)
+    if key_used is None:
         raise HTTPException(status_code=401, detail="Invalid signature")
 
     parts = form_parts(headers.get("content-type", ""), raw)
@@ -55,6 +56,7 @@ def _receive(db: Session, endpoint_key: str, raw: bytes, headers: dict[str, str]
             'SendGrid is not sending the original message. Turn on "POST the raw, full MIME '
             'message" in its Inbound Parse setting.'
         )
+        endpoint.last_error_code = "raw_message_missing"
         db.commit()
         logger.error("inbound email without raw message endpoint=%s", endpoint.id)
         raise HTTPException(status_code=400, detail="The raw message is missing")
@@ -63,7 +65,9 @@ def _receive(db: Session, endpoint_key: str, raw: bytes, headers: dict[str, str]
     for address in recipients:
         code = _VERIFY.match(address)
         if code:
-            InboundEndpointService(db).complete_test(endpoint, code.group(1).lower())
+            InboundEndpointService(db).complete_test(
+                endpoint, code.group(1).lower(), signed_with=key_used
+            )
             return {"status": "ok"}
 
     key = message_key(email)
@@ -101,17 +105,16 @@ def _receive(db: Session, endpoint_key: str, raw: bytes, headers: dict[str, str]
     return {"status": "ok"}
 
 
-def _signature_ok(
+def _signing_key(
     endpoint: PayflowInboundEndpointModel, raw: bytes, headers: dict[str, str]
-) -> bool:
-    if not (endpoint.public_key or "").strip():
-        return (settings.APP_ENV or "").strip().lower() != "production"
-    return _verify_with_key(
-        raw,
-        headers.get("x-twilio-email-event-webhook-signature"),
-        headers.get("x-twilio-email-event-webhook-timestamp"),
-        endpoint.public_key.strip(),
-    )
+) -> str | None:
+    """The saved key that signed this delivery. None: refuse it. Empty: no key is saved yet."""
+    keys = [k.strip() for k in (endpoint.public_key, endpoint.previous_public_key) if k and k.strip()]
+    if not keys:
+        return None if (settings.APP_ENV or "").strip().lower() == "production" else ""
+    signature = headers.get("x-twilio-email-event-webhook-signature")
+    timestamp = headers.get("x-twilio-email-event-webhook-timestamp")
+    return next((k for k in keys if _verify_with_key(raw, signature, timestamp, k)), None)
 
 
 def _envelope(raw: bytes | None) -> tuple[list[str], str | None]:
