@@ -16,6 +16,7 @@ from app.infrastructure.database.models import (
     PayflowInboundEndpointModel as Endpoint,
     PayflowNotificationModel as Notification,
     PayflowReplyAddressModel as Address,
+    PayflowReplyDomainAuditModel as DomainAudit,
     PayflowWorkflowHoldModel as Hold,
     UserModel,
 )
@@ -73,6 +74,7 @@ def purge_client_replies(db: Session, client_id: int) -> None:
     )
     _purge(db, [], emails)
     _delete(db, Endpoint, Endpoint.client_id == client_id)
+    _delete(db, DomainAudit, DomainAudit.client_id == client_id)
 
 
 def forget_user(db: Session, user: UserModel) -> None:
@@ -87,6 +89,7 @@ def forget_user(db: Session, user: UserModel) -> None:
         (Conversation, "closed_by_user_id"),
         (InboundEmail, "linked_by_user_id"),
         (Audit, "actor_user_id"),
+        (DomainAudit, "actor_user_id"),
         (Hold, "held_by_user_id"),
         (Hold, "released_by_user_id"),
     ):

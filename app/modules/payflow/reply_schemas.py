@@ -75,8 +75,25 @@ class ReplyDomainResponse(BaseModel):
     mx: MxRecord | None = None
     warning: str
     last_error: str | None = None
+    error_code: str | None = None
+    failed_stage: str | None = None  # setup | test: what to repeat
+    test_started_at: datetime | None = None
     verified_at: datetime | None = None
+    # Where answers to new emails go now; a failed setup or test does not change it.
     active_hostname: str | None = None
+
+
+class ReplyDomainHistoryItem(BaseModel):
+    action: str  # set_up | settings_changed | setup_failed | test_started | verified | test_failed
+    label: str
+    hostname: str | None = None
+    actor: str
+    at: datetime
+    reason: str | None = None  # an error code
+
+
+class ReplyDomainHistory(BaseModel):
+    items: list[ReplyDomainHistoryItem]
 
 
 # --- Inbox ------------------------------------------------------------------------------

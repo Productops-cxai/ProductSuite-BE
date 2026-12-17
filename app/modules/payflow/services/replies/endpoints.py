@@ -8,6 +8,7 @@ import secrets
 import string
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -16,6 +17,8 @@ from app.infrastructure.database.models import (
     PayflowClientModel,
     PayflowClientSenderIdentityModel,
     PayflowInboundEndpointModel,
+    PayflowReplyDomainAuditModel,
+    UserModel,
 )
 from app.infrastructure.email import sendgrid_inbound
 from app.infrastructure.email.collection_provider import send_collection_email, sendgrid_configured
@@ -31,6 +34,17 @@ MX_WARNING = (
     "Add this MX record on the reply subdomain only. "
     "On the main domain it would stop the company's normal email."
 )
+_LABELS = {
+    "set_up": "Reply domain set up",
+    "settings_changed": "Reply domain settings changed",
+    "setup_failed": "Reply domain setup failed",
+    "test_started": "Reply domain test started",
+    "verified": "Reply domain verified",
+    "test_failed": "Reply domain test failed",
+}
+_TEST_ERRORS = {"mx_incorrect", "test_timed_out", "raw_message_missing"}
+# Nothing was attempted: the request itself was wrong.
+_NOT_ATTEMPTED = {"invalid_public_key", "third_party_client"}
 _ALPHABET = string.ascii_lowercase + string.digits
 
 
@@ -53,9 +67,28 @@ def _is_public_key(value: str) -> bool:
     return isinstance(key, EllipticCurvePublicKey)
 
 
+def find_mx(hostname: str) -> list[str] | None:
+    """The mail servers in DNS. None: DNS gave no clear answer."""
+    import dns.resolver
+
+    try:
+        answers = dns.resolver.resolve(hostname, "MX", lifetime=5)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return []
+    except Exception:  # noqa: BLE001 - slow or broken DNS says nothing about the record
+        return None
+    return [str(a.exchange).rstrip(".").lower() for a in answers]
+
+
 def webhook_url(endpoint: PayflowInboundEndpointModel) -> str:
     base = settings.PUBLIC_API_BASE.strip().rstrip("/")
     return f"{base}/webhooks/sendgrid/inbound/{endpoint.endpoint_key}"
+
+
+def _failed_stage(row: PayflowInboundEndpointModel) -> str | None:
+    if row.status != "failed":
+        return None
+    return "test" if (row.last_error_code or "mx_incorrect") in _TEST_ERRORS else "setup"
 
 
 class InboundEndpointService:
@@ -65,24 +98,102 @@ class InboundEndpointService:
         self.db = db
 
     def get(self, client_id: int | None) -> PayflowInboundEndpointModel | None:
-        query = self.db.query(PayflowInboundEndpointModel)
+        """The one set up last."""
+        Endpoint = PayflowInboundEndpointModel
+        query = self.db.query(Endpoint).filter_by(client_id=client_id)
         if client_id is None:
-            hostname = settings.INBOUND_REPLY_DOMAIN.strip().lower()
-            return query.filter_by(client_id=None, hostname=hostname).first()
-        return query.filter_by(client_id=client_id).first()
+            query = query.filter_by(hostname=settings.INBOUND_REPLY_DOMAIN.strip().lower())
+        return query.order_by(
+            func.coalesce(Endpoint.setup_at, Endpoint.created_at).desc(), Endpoint.id.desc()
+        ).first()
+
+    def _working(self, client_id: int | None) -> PayflowInboundEndpointModel | None:
+        """The one verified last. A later setup or test that fails does not change it."""
+        Endpoint = PayflowInboundEndpointModel
+        query = self.db.query(Endpoint).filter_by(client_id=client_id)
+        if client_id is None:
+            query = query.filter_by(hostname=settings.INBOUND_REPLY_DOMAIN.strip().lower())
+        return (
+            query.filter(Endpoint.verified_at.is_not(None))
+            .order_by(Endpoint.verified_at.desc(), Endpoint.id.desc())
+            .first()
+        )
 
     def host_for(self, client: PayflowClientModel | None) -> PayflowInboundEndpointModel | None:
         """Where answers to this client's emails go: its own hostname once verified, else PayFlow's."""
         own = None
         if client is not None and not _is_third_party(client):
-            own = self.get(client.id)
-        for endpoint in (own, self.get(None)):
-            if endpoint is not None and endpoint.status == "verified":
-                return endpoint
-        return None
+            own = self._working(client.id)
+        return own or self._working(None)
 
     def setup(
-        self, client_id: int | None, *, public_key: str | None = None
+        self,
+        client_id: int | None,
+        *,
+        public_key: str | None = None,
+        user: UserModel | None = None,
+    ) -> PayflowInboundEndpointModel:
+        try:
+            return self._setup(client_id, public_key, user)
+        except ReplyError as exc:
+            if exc.code not in _NOT_ATTEMPTED:
+                self._setup_failed(client_id, exc, user)
+            raise
+
+    def _setup_failed(
+        self, client_id: int | None, exc: ReplyError, user: UserModel | None
+    ) -> None:
+        """Shown on the settings screen until the next attempt."""
+        self.db.rollback()
+        try:
+            hostname = self._hostname(client_id)
+        except ReplyError:
+            hostname = None
+        row = self.get(client_id)
+        if row is not None and row.hostname == hostname:
+            row.status, row.last_error, row.last_error_code = "failed", exc.message, exc.code
+        self._record(client_id, hostname, "setup_failed", user=user, reason=exc.code)
+        self.db.commit()
+
+    def _record(
+        self,
+        client_id: int | None,
+        hostname: str | None,
+        action: str,
+        *,
+        user: UserModel | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """No user means PayFlow itself."""
+        self.db.add(
+            PayflowReplyDomainAuditModel(
+                client_id=client_id,
+                hostname=hostname,
+                action=action,
+                actor_user_id=user.id if user else None,
+                actor_name=user.full_name if user else None,
+                reason=reason,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+
+    def history(self, client_id: int | None) -> list[dict]:
+        Audit = PayflowReplyDomainAuditModel
+        rows = self.db.query(Audit).filter_by(client_id=client_id).order_by(Audit.id.desc())
+        return [
+            {
+                "action": r.action,
+                "label": _LABELS.get(r.action, r.action),
+                "hostname": r.hostname,
+                "actor": r.actor_name or "PayFlow",
+                "at": r.created_at,
+                "reason": r.reason,
+            }
+            for r in rows.limit(200)
+        ]
+
+    def _setup(
+        self, client_id: int | None, public_key: str | None, user: UserModel | None
     ) -> PayflowInboundEndpointModel:
         """Make SendGrid deliver the hostname here. Safe to repeat.
 
@@ -99,37 +210,52 @@ class InboundEndpointService:
             raise ReplyError(
                 "public_api_base_missing", "PayFlow's public API address is not configured."
             )
-        row = self.get(client_id)
-        taken = self.db.query(PayflowInboundEndpointModel).filter_by(hostname=hostname).first()
-        if taken is not None and (row is None or taken.id != row.id):
+        row = self.db.query(PayflowInboundEndpointModel).filter_by(hostname=hostname).first()
+        if row is not None and row.client_id != client_id:
             raise self._in_use(hostname)
+        shown = self.get(client_id)
         if row is None:
             row = PayflowInboundEndpointModel(
                 client_id=client_id, hostname=hostname, endpoint_key=random_token(40)
             )
             self.db.add(row)
-        elif row.hostname != hostname:
-            row.hostname, row.status, row.verified_at = hostname, "dns_pending", None
+        elif row is not shown and row is not self._working(client_id):
+            # Back to an earlier domain: its DNS record may be gone by now.
+            row.status, row.verified_at = "dns_pending", None
+        if shown is not None and shown is not row:
+            # A late test email of the other domain must not switch back to it.
+            shown.verify_code = None
+            if shown.status == "testing":
+                shown.status = "verified" if shown.verified_at else "dns_pending"
+        row.setup_at = datetime.now(timezone.utc)
         # Saved before SendGrid is called: a retry must use the same URL.
         self.db.commit()
-        old_key = row.public_key
+        old_key, proven = row.public_key, row.verified_at is not None
         if public_key:
             row.public_key = public_key
             if public_key != old_key:
                 row.provider_policy_id = None
         else:
             self._configure_sendgrid(row)
-        if old_key and row.public_key != old_key:
-            # Deliveries signed with the other key are refused, so a test has to prove this one.
-            row.status, row.verified_at = "dns_pending", None
-        row.last_error = None
+        changed = bool(old_key) and row.public_key != old_key
+        if changed:
+            # A test has to prove the new key. Until then the old one must keep working.
+            row.status = "dns_pending"
+            if proven and not row.previous_public_key:
+                row.previous_public_key = old_key
+        elif row.status == "failed":
+            row.status = "dns_pending"
+        row.last_error = row.last_error_code = None
+        self._record(client_id, hostname, "settings_changed" if changed else "set_up", user=user)
         self.db.commit()
         return row
 
-    def start_test(self, client_id: int | None) -> PayflowInboundEndpointModel:
+    def start_test(
+        self, client_id: int | None, *, user: UserModel | None = None
+    ) -> PayflowInboundEndpointModel:
         """Send an email to the hostname. When it comes back, DNS, SendGrid and we all work."""
         row = self.get(client_id)
-        if row is None:
+        if row is None or (_failed_stage(row) == "setup" and not row.public_key):
             raise ReplyError("reply_domain_not_set_up", "Set up the reply domain first.")
         if not sendgrid_configured():
             raise ReplyError("email_not_configured", "PayFlow's own SendGrid is not configured.")
@@ -144,23 +270,35 @@ class InboundEndpointService:
         )
         if log.status != "sent":
             self.db.rollback()
+            self._record(
+                client_id, row.hostname, "test_failed", user=user, reason="test_email_failed"
+            )
+            self.db.commit()
             raise ReplyError(
                 "test_email_failed",
                 "The test email could not be sent. Please try again.",
                 status_code=502,
             )
-        row.verify_code, row.status, row.last_error = code, "testing", None
+        row.verify_code, row.status = code, "testing"
+        row.last_error = row.last_error_code = None
         row.test_started_at = datetime.now(timezone.utc)
+        self._record(client_id, row.hostname, "test_started", user=user)
         self.db.commit()
         return row
 
-    def complete_test(self, endpoint: PayflowInboundEndpointModel, code: str) -> bool:
+    def complete_test(
+        self, endpoint: PayflowInboundEndpointModel, code: str, *, signed_with: str | None = None
+    ) -> bool:
         """The test email came back. Arriving late still proves that everything works."""
         if not endpoint.verify_code or not secrets.compare_digest(endpoint.verify_code, code):
             return False
         now = datetime.now(timezone.utc)
-        endpoint.status, endpoint.verify_code, endpoint.last_error = "verified", None, None
+        endpoint.status, endpoint.verify_code = "verified", None
+        endpoint.last_error = endpoint.last_error_code = None
         endpoint.verified_at = endpoint.last_test_at = now
+        if signed_with and signed_with == (endpoint.public_key or "").strip():
+            endpoint.previous_public_key = None  # the new key is proven
+        self._record(endpoint.client_id, endpoint.hostname, "verified")
         self.db.commit()
         return True
 
@@ -176,12 +314,27 @@ class InboundEndpointService:
         )
         for row in rows:
             row.status, row.last_test_at = "failed", now
-            row.last_error = (
-                f"The test email did not arrive within {TEST_MINUTES} minutes. Check that this DNS "
-                f"record exists: MX {row.hostname} -> {MX_VALUE}, priority 10."
+            if row.last_error is None:  # otherwise it arrived, but could not be used
+                row.last_error_code, row.last_error = self._why_no_test_email(row.hostname)
+            self._record(
+                row.client_id, row.hostname, "test_failed", reason=row.last_error_code
             )
         self.db.commit()
         return len(rows)
+
+    @staticmethod
+    def _why_no_test_email(hostname: str) -> tuple[str, str]:
+        record = f"MX {hostname} -> {MX_VALUE}, priority 10"
+        found = find_mx(hostname)
+        if found is not None and MX_VALUE not in found:
+            return "mx_incorrect", (
+                f"The MX record is missing or points to another mail server. Add this DNS record: "
+                f"{record}."
+            )
+        return "test_timed_out", (
+            f"The test email did not arrive within {TEST_MINUTES} minutes. DNS changes can take "
+            f"longer. Check that this DNS record exists: {record}. Then test again."
+        )
 
     def view(self, client_id: int | None) -> dict:
         """What the settings screen shows. Never the webhook key, test code or signature key."""
@@ -204,6 +357,9 @@ class InboundEndpointService:
             "mx": {"host": hostname, "value": MX_VALUE, "priority": 10} if hostname else None,
             "warning": MX_WARNING,
             "last_error": row.last_error if row else None,
+            "error_code": row.last_error_code if row else None,
+            "failed_stage": _failed_stage(row) if row else None,
+            "test_started_at": row.test_started_at if row and status == "testing" else None,
             "verified_at": row.verified_at if row else None,
             "active_hostname": active.hostname if active else None,
         }

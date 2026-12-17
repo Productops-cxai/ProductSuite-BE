@@ -81,7 +81,12 @@ def _fk(target: str, ondelete: str = "CASCADE", *, nullable: bool = False, **kwa
 
 
 class PayflowInboundEndpointModel(Base):
-    """A hostname that receives customer replies. No client: PayFlow's own."""
+    """A hostname that receives customer replies. No client: PayFlow's own.
+
+    ``status`` is about the latest setup or test. ``verified_at`` says whether the hostname
+    works: new emails use the one verified last, whatever happened to a later attempt.
+    A client that changes its domain gets a second row; the first keeps receiving.
+    """
 
     __tablename__ = "payflow_inbound_endpoints"
 
@@ -92,13 +97,32 @@ class PayflowInboundEndpointModel(Base):
     endpoint_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     provider_policy_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     public_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The key that worked before this one, accepted as well.
+    previous_public_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     # dns_pending | testing | verified | failed
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="dns_pending")
     verify_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     test_started_at: Mapped[datetime | None] = _when()
     last_test_at: Mapped[datetime | None] = _when()
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     verified_at: Mapped[datetime | None] = _when()
+    setup_at: Mapped[datetime | None] = _when()  # the settings screen shows the latest
+    created_at: Mapped[datetime] = _created_at()
+
+
+class PayflowReplyDomainAuditModel(Base):
+    """Who set up, tested or changed a reply domain, and how it ended."""
+
+    __tablename__ = "payflow_reply_domain_audit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_id: Mapped[int | None] = _fk("payflow_clients.id", nullable=True)  # empty: PayFlow's
+    hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_user_id: Mapped[uuid.UUID | None] = _user_fk()
+    actor_name: Mapped[str | None] = mapped_column(String(255), nullable=True)  # empty: PayFlow
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)  # an error code
     created_at: Mapped[datetime] = _created_at()
 
 
