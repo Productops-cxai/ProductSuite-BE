@@ -259,10 +259,13 @@ class PayflowDashboardService:
         clients = clients_q.order_by(PayflowClientModel.name.asc()).all()
         accounts = accounts_q.all()
         reviews = reviews_q.all()
-        integ = PayflowIntegrationService(self.db).list_integrations(
-            user, client_id=client_id
-        )
-        integration_issues = int((integ.get("summary") or {}).get("attention") or 0)
+        # None: the user may not open integrations, so the dashboard leaves them out.
+        integration_issues: int | None = None
+        if self.access.can(user, "manage_integrations"):
+            integ = PayflowIntegrationService(self.db).list_integrations(
+                user, client_id=client_id
+            )
+            integration_issues = int((integ.get("summary") or {}).get("attention") or 0)
 
         # Apply date/channel/workflow only to metrics — catalogs stay full above.
         # Date is the real send time (falls back to created). The stored
@@ -527,14 +530,17 @@ class PayflowDashboardService:
                 "tone": "coral",
                 "href": "/payflow/exceptions?type=payment_processing_issue",
             },
-            {
-                "id": "integrations",
-                "label": f"Integration Issues · {integration_issues}",
-                "count": integration_issues,
-                "tone": "rose",
-                "href": "/payflow/system-mapping",
-            },
         ]
+        if integration_issues is not None:
+            attention.append(
+                {
+                    "id": "integrations",
+                    "label": f"Integration Issues · {integration_issues}",
+                    "count": integration_issues,
+                    "tone": "rose",
+                    "href": "/payflow/system-mapping",
+                }
+            )
 
         funnel = self._build_funnel(comms, paid_funnel, payment_initiated)
         funnel_breakdown = self._build_funnel_breakdown(comms, funnel, channel=channel)
