@@ -81,7 +81,10 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     TOGETHER_API_KEY: str = ""
-    TOGETHER_MODEL: str = "openai/gpt-oss-120b"
+    # Together retired openai/gpt-oss-120b on 2026-12-09. The full model writes workflows and messages;
+    # the fast one answers quick calls (reply intents and drafts, adaptive decisions, case reassessment).
+    TOGETHER_MODEL: str = "zai-org/GLM-5.3"
+    TOGETHER_FAST_MODEL: str = "zai-org/GLM-5.3-Flash"
     # Together counts the model's reasoning in max_tokens: too small and the JSON reply is cut off.
     TOGETHER_MAX_TOKENS: int = 16000
     # The GROQ_* settings below apply to both providers (names kept so existing .env files still work).

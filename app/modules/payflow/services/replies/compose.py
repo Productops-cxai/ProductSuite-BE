@@ -316,4 +316,5 @@ class DraftService:
             "attachments": [attachment_view(f) for f in self.files(draft)],
             "based_on_version": draft.based_on_version if draft else None,
             "updated_at": aware(draft.updated_at) if draft else None,
+            "ai_draft_id": draft.ai_draft_id if draft else None,
         }

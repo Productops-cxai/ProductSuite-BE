@@ -379,7 +379,7 @@ def test_allowed_actions_follow_permissions_and_status(w):
     actions = get(w, w.agent, f"/{row.id}").json()["allowed_actions"]
     assert actions == {
         "reply": True, "close": True, "reopen": False, "hold": False, "resume": False,
-        "associate": True, "view_history": True, "view_audit": False,
+        "associate": True, "view_history": True, "view_audit": False, "ai_draft": True, "correct_intent": True,
     }  # fmt: skip
     assert get(w, w.sup, f"/{row.id}").json()["allowed_actions"]["view_audit"] is True
     assert call(w, w.agent, "post", f"{API}/{row.id}/close").status_code == 200

@@ -14,6 +14,8 @@ from app.infrastructure.storage.private_files import open_private
 from app.modules.payflow.deps import DbSession, PayflowOpsAdmin, RequirePayflowProduct
 from app.modules.payflow.reply_schemas import (
     Activity,
+    AiDraftRequest,
+    AiDraftResponse,
     AssociateRequest,
     AssociateResponse,
     AttachmentInfo,
@@ -35,6 +37,7 @@ from app.modules.payflow.reply_schemas import (
     ReplyDomainHistory,
     ReplyDomainResponse,
     ReplyDomainSetupRequest,
+    ReplyError,
     ReplyRequest,
     ReplyResult,
     Trail,
@@ -55,6 +58,7 @@ from app.modules.payflow.services.replies.inbound import link_email
 from app.modules.payflow.services.replies.parser import MAX_FILE
 from app.modules.payflow.services.replies.queries import (
     AUDIT,
+    GENERATE_AI,
     HISTORY,
     SEND,
     ReplyQueries,
@@ -62,7 +66,10 @@ from app.modules.payflow.services.replies.queries import (
     workflow_view,
 )
 from app.modules.payflow.services.replies.sending import ReplySendService
-from app.modules.payflow.services.replies.state import ConversationState, utcnow
+from app.modules.payflow.services.replies.state import CLOSED, ConversationState, utcnow
+from app.modules.payflow.services.reply_assist.drafts import draft_view, write_draft
+from app.modules.payflow.services.reply_assist.evaluation import ReplyAiEvaluation
+from app.modules.payflow.services.reply_assist.outcomes import check_choices
 from app.modules.payflow.services.workflow_hold_service import WorkflowHoldService
 
 router = APIRouter(prefix="/payflow", tags=["PayFlow · Customer Replies"])
@@ -355,6 +362,8 @@ def save_draft(
 ):
     try:
         row, drafts = ReplyQueries(db).get(user, conversation_id, SEND), DraftService(db)
+        if check_choices(db, row, payload.ai_draft_id):
+            raise NotFoundError("AI draft not found")
         drafts.save(row, user, **payload.model_dump())
         db.commit()
         return drafts.view(row, user)
@@ -370,6 +379,33 @@ def discard_draft(conversation_id: int, user: RequirePayflowProduct, db: DbSessi
         db.commit()
         return drafts.view(row, user)
     except AppError as exc:
+        raise map_reply_error(exc) from exc
+
+
+@router.post("/conversations/{conversation_id}/ai-draft", response_model=AiDraftResponse)
+def write_ai_draft(
+    conversation_id: int,
+    user: RequirePayflowProduct,
+    db: DbSession,
+    payload: AiDraftRequest | None = None,
+):
+    """A new AI draft answering the latest customer email; with a note (and the previous draft): regenerate."""
+    try:
+        queries = ReplyQueries(db)
+        row = queries.get(user, conversation_id, SEND)
+        if not queries.access.can(user, GENERATE_AI, row.client_id):
+            raise ForbiddenError(f"Permission required: {GENERATE_AI}")
+        if row.status == CLOSED:
+            raise ReplyError(
+                "conversation_closed",
+                "This conversation is closed. Reopen it before replying.",
+                status_code=409,
+            )
+        draft = write_draft(db, row, user, **(payload.model_dump() if payload else {}))
+        db.commit()
+        return draft_view(db, draft)
+    except AppError as exc:
+        db.rollback()
         raise map_reply_error(exc) from exc
 
 
@@ -461,6 +497,32 @@ def resume_workflow(account_id: int, user: RequirePayflowProduct, db: DbSession)
     except AppError as exc:
         db.rollback()
         raise map_reply_error(exc) from exc
+
+
+# --- AI evaluation (PAYFLOW-286) --------------------------------------------------------
+
+
+@router.get("/reports/reply-ai/export")
+def export_reply_ai_evaluation(
+    user: RequirePayflowProduct,
+    db: DbSession,
+    client_id: int | None = None,
+    date_from: str | None = Query(default=None, description="a day (YYYY-MM-DD, all of it) or a time"),
+    date_to: str | None = Query(default=None, description="a day (YYYY-MM-DD, all of it) or a time"),
+    format: str = Query(default="csv", pattern="^(csv|json)$"),
+):
+    """One row per agent reply: the AI's draft and intent next to what the agent sent (masked, for evaluation)."""
+    try:
+        filename, body = ReplyAiEvaluation(db).export(
+            user, format=format, client_id=client_id, date_from=date_from, date_to=date_to
+        )
+    except AppError as exc:
+        raise map_reply_error(exc) from exc
+    return Response(
+        content=body,
+        media_type="application/json" if format == "json" else "text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # --- Unmatched emails -------------------------------------------------------------------

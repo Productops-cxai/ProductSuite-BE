@@ -131,6 +131,8 @@ class ConversationRow(BaseModel):
     status: str
     acknowledgment: Acknowledgment
     channel: str
+    # What the AI read the latest customer email as (an intent name or "Unclear"); None until it has read it.
+    intent: str | None = None
 
 
 class Page(BaseModel):
@@ -207,6 +209,8 @@ class AllowedActions(BaseModel):
     associate: bool
     view_history: bool
     view_audit: bool
+    ai_draft: bool  # ask the AI for a draft answer
+    correct_intent: bool  # choose another intent than the AI's on Send
 
 
 class ConversationDetail(ConversationRow):
@@ -216,7 +220,6 @@ class ConversationDetail(ConversationRow):
     closed_at: datetime | None = None
     reopened_at: datetime | None = None
     reopened_by: str | None = None
-    intent: str | None = None
     account: ConversationAccount
     workflow: ConversationWorkflow
     hold: ConversationHold | None = None
@@ -231,6 +234,16 @@ class AttachmentInfo(BaseModel):
     size: int
     status: str  # not_scanned | refused
     refused_reason: str | None = None
+
+
+class ReplyIntentInfo(BaseModel):
+    """What the AI read a customer's email as being about (a suggestion for the agent)."""
+
+    status: str  # done | failed (the AI could not be asked)
+    intent: str | None = None  # one of the intents, or "Unclear"
+    confidence: int | None = None  # 0-100
+    reason: str | None = None
+    other_intents: list[str] = Field(default_factory=list)
 
 
 class TrailItem(BaseModel):
@@ -253,6 +266,8 @@ class TrailItem(BaseModel):
     sender_differs: bool = False
     response_minutes: int | None = None
     attachments: list[AttachmentInfo]
+    # Customer emails only; None until the AI has read it.
+    intent: ReplyIntentInfo | None = None
 
 
 class Trail(BaseModel):
@@ -354,6 +369,8 @@ class DraftRequest(BaseModel):
     sender_identity_id: int | None = None
     subject: str | None = Field(None, max_length=998)
     body: str | None = Field(None, max_length=100_000)
+    # The AI draft the text started from (POST .../ai-draft); send it with every save, empty when written by hand.
+    ai_draft_id: int | None = None
 
 
 class DraftResponse(BaseModel):
@@ -363,6 +380,32 @@ class DraftResponse(BaseModel):
     attachments: list[AttachmentInfo]
     based_on_version: int | None = None
     updated_at: datetime | None = None
+    ai_draft_id: int | None = None
+
+
+class AiDraftRequest(BaseModel):
+    # Regenerate: what the agent wants different, and the draft being redone (both optional).
+    note: str | None = Field(None, max_length=1000)
+    previous_draft_id: int | None = None
+
+
+class AiDraftResponse(BaseModel):
+    """A draft answer the AI wrote for the agent to check, change and send. Nothing is sent or saved as the
+    agent's draft until the agent does it."""
+
+    id: int
+    reference: str  # "AID-000123"
+    message_id: int  # the customer email it answers
+    intent: ReplyIntentInfo | None = None  # what the AI read that email as
+    subject: str
+    body: str
+    # True: the answer invites the customer to pay (FE ticks "include payment link" for the agent).
+    include_payment_link: bool
+    # ai | fallback: the AI's drafts kept breaking a rule, so this is a fixed, safe acknowledgment to start from.
+    source: str
+    note: str | None = None
+    regenerated_from_id: int | None = None
+    created_at: datetime
 
 
 class ReplyRequest(BaseModel):
@@ -375,6 +418,10 @@ class ReplyRequest(BaseModel):
     expected_version: int
     # A new random value for every press of Send; repeated only when the same request is retried.
     idempotency_key: str = Field(min_length=1, max_length=128)
+    # Kept for evaluating the AI (PAYFLOW-286): the AI draft the text started from, and what the customer's
+    # email is about as the agent says (one of the intents; the AI's suggestion confirmed or corrected).
+    ai_draft_id: int | None = None
+    intent: str | None = Field(None, max_length=64)
 
 
 class ReplyResult(BaseModel):

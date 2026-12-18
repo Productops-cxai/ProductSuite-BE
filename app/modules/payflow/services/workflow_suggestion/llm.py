@@ -31,13 +31,15 @@ from app.modules.payflow.services.workflow_suggestion.config import (
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 TOGETHER_URL = "https://api.together.ai/v1/chat/completions"
 # LLM_PROVIDER → where to call and which settings hold its key, model and max_tokens.
+# fast_model: the smaller model for quick calls (quick=True); Groq has one model for both.
 # Groq gets no max_tokens: its free tier counts it against the 8k tokens-per-minute limit.
 PROVIDERS: dict[str, dict[str, str | None]] = {
-    "groq": {"url": GROQ_URL, "key": "GROQ_API_KEY", "model": "GROQ_MODEL", "max_tokens": None},
+    "groq": {"url": GROQ_URL, "key": "GROQ_API_KEY", "model": "GROQ_MODEL", "fast_model": None, "max_tokens": None},
     "together": {
         "url": TOGETHER_URL,
         "key": "TOGETHER_API_KEY",
         "model": "TOGETHER_MODEL",
+        "fast_model": "TOGETHER_FAST_MODEL",
         "max_tokens": "TOGETHER_MAX_TOKENS",
     },
 }
@@ -124,13 +126,13 @@ def build_message_schema(step_ids: list[str]) -> dict[str, Any]:
 
 def call_llm(messages: list[dict[str, str]], schema: dict[str, Any], *, quick: bool = False) -> dict[str, Any]:
     """`quick`: for a call made while a workflow step or a page is waiting (one case, a short
-    answer): no waiting out a rate limit and one retry only - the caller has a fallback."""
+    answer): the fast model, no waiting out a rate limit and one retry only - the caller has a fallback."""
     provider = _provider()
     api_key = getattr(settings, provider["key"])
     if not api_key:
         raise ServiceUnavailableError(f"AI workflow suggestions are not configured ({provider['key']} is missing)")
     payload = {
-        "model": getattr(settings, provider["model"]),
+        "model": _model(provider, quick),
         "messages": messages,
         "temperature": 0.3,
         "reasoning_effort": settings.GROQ_REASONING_EFFORT,
@@ -164,6 +166,18 @@ def _provider() -> dict[str, str | None]:
     if name not in PROVIDERS:
         raise ServiceUnavailableError(f"Unknown LLM_PROVIDER '{name}' (use {' or '.join(PROVIDERS)})")
     return PROVIDERS[name]
+
+
+def _model(provider: dict[str, str | None], quick: bool) -> str:
+    """The model setting's value; quick calls use the fast model when one is set."""
+    fast = getattr(settings, provider["fast_model"], "") if quick and provider["fast_model"] else ""
+    return fast or getattr(settings, provider["model"])
+
+
+def model_name(*, quick: bool = False) -> str:
+    """Where a call goes, e.g. "together/zai-org/GLM-5.3-Flash" - kept with what the AI wrote."""
+    name = (settings.LLM_PROVIDER or "groq").strip().lower()
+    return f"{name}/{_model(PROVIDERS[name], quick)}" if name in PROVIDERS else name
 
 
 def _post_with_retries(

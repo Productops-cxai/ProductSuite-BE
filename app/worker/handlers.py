@@ -82,6 +82,10 @@ def process_job(job_id: int, worker_id: str | None = None) -> None:
             )
 
             AcknowledgmentService(db).send_due(**(job.payload or {}))
+        elif job_type == PayflowWorkflowJobType.CLASSIFY_CUSTOMER_EMAIL.value:
+            from app.modules.payflow.services.reply_assist.intents import read_in_worker
+
+            read_in_worker(db, int((job.payload or {})["message_id"]))
         else:
             raise ValueError(f"Unknown job_type={job_type}")
         mark_job_done(db, job_id)
