@@ -294,6 +294,8 @@ class PayflowConversationDraftModel(Base):
     subject: Mapped[str | None] = mapped_column(String(998), nullable=True)
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
     based_on_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The AI draft (payflow_reply_ai_drafts) the text started from; empty when the agent wrote it.
+    ai_draft_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -376,3 +378,91 @@ class PayflowWorkflowHoldModel(Base):
     released_by_user_id: Mapped[uuid.UUID | None] = _user_fk()
     released_by_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     released_at: Mapped[datetime | None] = _when()
+
+
+class PayflowReplyIntentModel(Base):
+    """What the AI read a customer's email as being about (PAYFLOW-286). A suggestion for the agent only.
+
+    One per customer email. ``context`` is what the AI was given, with the customer's identity hidden.
+    """
+
+    __tablename__ = "payflow_reply_intents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[int] = _fk("payflow_conversations.id")
+    message_id: Mapped[int] = _fk("payflow_conversation_messages.id", unique=True)
+    client_id: Mapped[int] = _fk("payflow_clients.id")
+    account_id: Mapped[int] = _fk("payflow_accounts.id")
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # done | failed
+    # One of reply_assist.intents.INTENTS, or "Unclear" (also when the AI was not sure enough).
+    intent: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ai_intent: Mapped[str | None] = mapped_column(String(64), nullable=True)  # what the AI answered
+    confidence: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    other_intents: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)  # why the AI could not be asked
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class PayflowReplyAiDraftModel(Base):
+    """An answer the AI drafted for an agent (PAYFLOW-286). The agent checks, changes and sends it; the AI never does.
+
+    Every draft and every regenerated one is a row of its own, never overwritten. ``ai_body`` is what the AI wrote
+    (amounts, dates and the name as {{variables}}), ``body`` what the agent was shown (variables filled in).
+    ``context`` is everything the AI was given, with the customer's identity hidden.
+    """
+
+    __tablename__ = "payflow_reply_ai_drafts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[int] = _fk("payflow_conversations.id")
+    message_id: Mapped[int] = _fk("payflow_conversation_messages.id")  # the customer email it answers
+    client_id: Mapped[int] = _fk("payflow_clients.id")
+    account_id: Mapped[int] = _fk("payflow_accounts.id")
+    user_id: Mapped[uuid.UUID | None] = _user_fk()  # who asked for it
+    intent: Mapped[str | None] = mapped_column(String(64), nullable=True)  # what the AI read the email as
+    subject: Mapped[str] = mapped_column(String(998), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    ai_body: Mapped[str] = mapped_column(Text, nullable=False)
+    include_payment_link: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # ai | fallback (the AI's drafts kept breaking a rule: the fixed, safe acknowledgment instead)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="ai")
+    # The AI's drafts that broke a rule before this one: [{"body", "problems"}] (reply_assist/checks.py).
+    # SQL NULL when nothing failed (not a JSON null), so "IS NOT NULL" finds the drafts that broke a rule.
+    failed_checks: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)  # the agent's request for this version
+    regenerated_from_id: Mapped[int | None] = _fk("payflow_reply_ai_drafts.id", "SET NULL", nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class PayflowReplyOutcomeModel(Base):
+    """How an agent's reply was written, for evaluating the AI later (PAYFLOW-286, FR-08). One per agent reply.
+
+    ``label``: "Accepted without changes" (the AI draft's text, as it was), "Modified" (an AI draft, changed) or
+    "Manual" (no AI draft). ``ai_intent`` is what the AI read the customer's email as, ``agent_intent`` what the
+    agent said it is when sending (empty: not given).
+    """
+
+    __tablename__ = "payflow_reply_outcomes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[int] = _fk("payflow_conversations.id")
+    message_id: Mapped[int] = _fk("payflow_conversation_messages.id", unique=True)  # the agent's reply
+    answered_message_id: Mapped[int | None] = _fk("payflow_conversation_messages.id", nullable=True)
+    client_id: Mapped[int] = _fk("payflow_clients.id")
+    account_id: Mapped[int] = _fk("payflow_accounts.id")
+    user_id: Mapped[uuid.UUID | None] = _user_fk()
+    ai_draft_id: Mapped[int | None] = _fk("payflow_reply_ai_drafts.id", "SET NULL", nullable=True)
+    label: Mapped[str] = mapped_column(String(32), nullable=False)
+    ai_intent: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent_intent: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = _created_at()

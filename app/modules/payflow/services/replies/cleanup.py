@@ -16,7 +16,10 @@ from app.infrastructure.database.models import (
     PayflowInboundEndpointModel as Endpoint,
     PayflowNotificationModel as Notification,
     PayflowReplyAddressModel as Address,
+    PayflowReplyAiDraftModel as AiDraft,
     PayflowReplyDomainAuditModel as DomainAudit,
+    PayflowReplyIntentModel as Intent,
+    PayflowReplyOutcomeModel as Outcome,
     PayflowWorkflowHoldModel as Hold,
     UserModel,
 )
@@ -37,7 +40,7 @@ def _purge(db: Session, conversations: list[int], emails: list[int]) -> None:
         *db.scalars(select(InboundEmail.raw_path).where(InboundEmail.id.in_(emails))),
     )
     _delete(db, Attachment, files)
-    for model in (Draft, Read, Address, Message):
+    for model in (Draft, Read, Address, Outcome, AiDraft, Intent, Message):
         _delete(db, model, model.conversation_id.in_(conversations))
     _delete(
         db,
@@ -78,7 +81,7 @@ def purge_client_replies(db: Session, client_id: int) -> None:
 
 
 def forget_user(db: Session, user: UserModel) -> None:
-    """Drafts and read marks go; history keeps the name written next to it."""
+    """Drafts and read marks go; history keeps the name written next to it (AI drafts: who asked is forgotten)."""
     drafts = Attachment.draft_id.in_(select(Draft.id).where(Draft.user_id == user.id))
     delete_after_commit(db, *db.scalars(select(Attachment.path).where(drafts)))
     _delete(db, Attachment, drafts)
@@ -92,6 +95,8 @@ def forget_user(db: Session, user: UserModel) -> None:
         (DomainAudit, "actor_user_id"),
         (Hold, "held_by_user_id"),
         (Hold, "released_by_user_id"),
+        (AiDraft, "user_id"),
+        (Outcome, "user_id"),
     ):
         db.query(model).filter(getattr(model, column) == user.id).update(
             {column: None}, synchronize_session=False

@@ -48,8 +48,9 @@ from app.modules.payflow.services.replies.compose import (
     validate_reply,
 )
 from app.modules.payflow.services.replies.eligibility import check_reply_eligibility
-from app.modules.payflow.services.replies.queries import SEND, ReplyQueries
+from app.modules.payflow.services.replies.queries import CORRECT_INTENT, SEND, ReplyQueries
 from app.modules.payflow.services.replies.state import CLOSED, ConversationState, utcnow
+from app.modules.payflow.services.reply_assist.outcomes import check_choices, record_outcome
 
 logger = logging.getLogger("app.payflow.replies.sending")
 
@@ -112,7 +113,11 @@ class ReplySendService:
         include_payment_link: bool,
         expected_version: int,
         idempotency_key: str,
+        ai_draft_id: int | None = None,
+        intent: str | None = None,
     ) -> dict[str, Any]:
+        """`ai_draft_id`: the AI draft the text started from; `intent`: what the customer's email is about,
+        as the agent says (both kept for evaluating the AI, reply_assist/outcomes.py)."""
         row = self.queries.get(user, conversation_id, SEND)
         self.state.lock(row)
         earlier = (
@@ -125,8 +130,9 @@ class ReplySendService:
         self._assert_free(row, expected_version)
         files = self._files(row, user, attachment_ids)
         sender, link = self._check(
-            row, user, subject, body, sender_identity_id, include_payment_link
-        )
+            row, user, subject, body, sender_identity_id, include_payment_link,
+            ai_draft_id=ai_draft_id, intent=intent,
+        )  # fmt: skip
 
         text, html = body_to_text(body.strip()), body_to_html(body)
         stored = body.strip()
@@ -162,8 +168,14 @@ class ReplySendService:
         self.db.flush()
         for file, _ in files:
             file.message_id = message.id
+        record_outcome(
+            self.db, row, message, user, body=body.strip(), ai_draft_id=ai_draft_id, intent=intent
+        )
         # Kept until the email is out, so a failure never costs the agent their text.
-        self.drafts.save(row, user, subject=subject, body=body, sender_identity_id=sender_identity_id)
+        self.drafts.save(
+            row, user, subject=subject, body=body, sender_identity_id=sender_identity_id,
+            ai_draft_id=ai_draft_id,
+        )  # fmt: skip
         reply_to = reply_to_for(
             self.db, client=row.client, account=row.account, conversation_id=row.id
         )
@@ -326,10 +338,15 @@ class ReplySendService:
         body: str,
         sender_identity_id: int | None,
         include_payment_link: bool,
+        *,
+        ai_draft_id: int | None = None,
+        intent: str | None = None,
     ) -> tuple[SenderOption, str | None]:
         errors = validate_reply(
             self.db, row, subject=subject, body=body, sender_identity_id=sender_identity_id
         )
+        may_correct = self.queries.access.can(user, CORRECT_INTENT, row.client_id)
+        errors += check_choices(self.db, row, ai_draft_id, intent, may_correct=may_correct)
         link = None
         if include_payment_link:
             link = self._payment_link(row)

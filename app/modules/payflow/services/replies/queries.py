@@ -45,12 +45,15 @@ from app.modules.payflow.services.replies.state import (
     aware,
     utcnow,
 )
+from app.modules.payflow.services.reply_assist.intents import intent_views, latest_intents
 from app.modules.payflow.services.workflow_hold_service import WorkflowHoldService
 from app.shared.enums import PayflowCommStatus, PayflowPaymentLinkStatus
 
 VIEW = "view_customer_replies"
 HISTORY = "view_conversation_history"
 SEND = "send_customer_responses"
+GENERATE_AI = "generate_ai_drafts"  # with SEND: ask the AI for a draft
+CORRECT_INTENT = "correct_customer_intent"  # say on Send that the email is about something else than the AI read
 
 STATUSES = (AWAITING, REPLIED, CLOSED)
 ACK_LABELS = {
@@ -91,6 +94,8 @@ _ACTIVITY = {
     "workflow_held": "Workflow placed on hold",
     "workflow_resumed": "Workflow resumed",
     "workflow_resume_refused": "Workflow resume refused",
+    "customer_intent_suggested": "AI suggested what the customer's email is about",
+    "ai_draft_generated": "AI draft generated for the agent",
 }
 MAX_CANDIDATES_SHOWN = 20
 
@@ -319,9 +324,11 @@ class ReplyQueries:
         now = utcnow()
         latest = self._latest_customer_messages([r.id for r in rows])
         unread = self._unread_counts(user, [r.id for r in rows])
+        intents = latest_intents(self.db, latest)
         return {
             "items": [
-                self._row(r, latest.get(r.id), unread.get(r.id, 0), now) for r in rows
+                self._row(r, latest.get(r.id), unread.get(r.id, 0), now, intents.get(r.id))
+                for r in rows
             ],
             "total": total,
             "page": page,
@@ -446,8 +453,14 @@ class ReplyQueries:
         return {m.conversation_id: m for m in rows.filter(ranked.c.place == 1)}
 
     def _row(
-        self, row: Conversation, latest: Message | None, unread: int, now: datetime
+        self,
+        row: Conversation,
+        latest: Message | None,
+        unread: int,
+        now: datetime,
+        intent: str | None = None,
     ) -> dict[str, Any]:
+        """`intent`: what the AI read the latest customer email as (reply_assist/intents.py)."""
         account = row.account
         return {
             "id": row.id,
@@ -467,25 +480,26 @@ class ReplyQueries:
                 row, row.client.inbound_reply_settings or {}, now
             ),
             "channel": "Email",
+            "intent": intent,
         }
 
     # --- One conversation -------------------------------------------------------------
 
     def detail(self, user: UserModel, row: Conversation) -> dict[str, Any]:
         now = utcnow()
-        latest = self._latest_customer_messages([row.id]).get(row.id)
+        latest = self._latest_customer_messages([row.id])
         unread = self._unread_counts(user, [row.id]).get(row.id, 0)
         workflow = WorkflowHoldService(self.db).view(row.account_id)
         closed = row.status == CLOSED
+        intent = latest_intents(self.db, latest).get(row.id)
         return {
-            **self._row(row, latest, unread, now),
+            **self._row(row, latest.get(row.id), unread, now, intent),
             "version": row.version,
             "last_agent_reply": ConversationState(self.db).last_agent_reply(row),
             "closed_by": row.closed_by_name if closed else None,
             "closed_at": aware(row.closed_at) if closed else None,
             "reopened_at": aware(row.reopened_at),
             "reopened_by": row.reopened_by_name,
-            "intent": None,  # filled by the AI work that follows
             "account": self._account(row.account, row.client),
             **workflow_view(workflow),
             "allowed_actions": self._allowed(user, row, workflow),
@@ -550,6 +564,8 @@ class ReplyQueries:
             "associate": can(SEND),
             "view_history": can(HISTORY),
             "view_audit": can("view_ai_audit_trail"),
+            "ai_draft": is_open and can(SEND) and can(GENERATE_AI),
+            "correct_intent": can(CORRECT_INTENT),
         }
 
     def mark_read(
@@ -602,7 +618,8 @@ class ReplyQueries:
             Conversation.last_activity_at.desc(),
             Conversation.id.desc(),
         ).first()
-        latest = self._latest_customer_messages([row.id]).get(row.id) if row else None
+        found = self._latest_customer_messages([row.id]) if row else {}
+        latest = found.get(row.id) if row else None
         return {
             "total": mine.count(),
             "conversation_id": row.id if row else None,
@@ -615,7 +632,7 @@ class ReplyQueries:
             )
             if row
             else None,
-            "intent": None,  # filled by the AI work that follows
+            "intent": latest_intents(self.db, found).get(row.id) if row else None,
         }
 
     def activity(self, row: Conversation) -> list[dict[str, Any]]:
@@ -658,7 +675,11 @@ class ReplyQueries:
             .order_by(PayflowConversationAttachmentModel.id)
         ):
             files.setdefault(file.message_id, []).append(attachment_view(file))
-        items = [self._message(row, m, files.get(m.id, [])) for m in messages]
+        intents = intent_views(self.db, [m.id for m in messages if m.kind == "customer"])
+        items = [
+            {**self._message(row, m, files.get(m.id, [])), "intent": intents.get(m.id)}
+            for m in messages
+        ]
         items += [self._collection_email(c) for c in self._collection_emails(row, messages)]
         return sorted(items, key=lambda item: item["at"])
 

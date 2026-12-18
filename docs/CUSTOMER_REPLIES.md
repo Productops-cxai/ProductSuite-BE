@@ -125,7 +125,8 @@ and the stories. There is no review step for replies.
 | `hold_workflows` | Flag and Hold Workflows | Hold |
 | `resume_workflows` | Resume Workflows | Resume |
 | `view_ai_audit_trail` | View AI Interaction & Audit Trail | Activity list |
-| `generate_ai_drafts`, `correct_customer_intent` | Generate AI-Assisted Drafts, Correct Customer Intent | Nothing yet (AI part) |
+| `generate_ai_drafts` | Generate AI-Assisted Drafts | AI draft (with `send_customer_responses`) |
+| `correct_customer_intent` | Correct Customer Intent | On Send, choose another intent than the AI's |
 
 Use `allowed_actions` of the conversation to show or hide buttons; it is already worked out for this user,
 client and state.
@@ -182,7 +183,7 @@ The counters take the same filters.
     "subject": "Re: Payment reminder", "preview": "I already paid this.",
     "latest_received_at": "2026-12-16T15:00:00Z", "unread_count": 1,
     "status": "Awaiting Agent Reply", "acknowledgment": {"status": "pending", "label": "Pending", "minutes_left": 12, "urgent": false},
-    "channel": "Email"
+    "channel": "Email", "intent": "Already Paid"
   }],
   "total": 14, "page": 1, "page_size": 20, "server_time": "2026-12-16T15:18:00Z"
 }
@@ -203,7 +204,7 @@ Unread is per user. The preview is the customer's own words, without the quoted 
   "version": 7,
   "last_agent_reply": {"user_name": "Agent One", "at": "2026-12-16T14:10:00Z"},
   "closed_by": null, "closed_at": null, "reopened_by": null, "reopened_at": null,
-  "intent": null,
+  "intent": "Already Paid",
   "account": {
     "id": 812, "customer_name": "Jane Doe", "account_reference": "ACC-1001", "case_reference": "CASE-7",
     "outstanding_balance": 420.5, "currency": "CAD", "days_past_due": 35,
@@ -220,7 +221,9 @@ Unread is per user. The preview is the customer's own words, without the quoted 
 
 - Open the payment link for staff with `preview_url`; it is not counted as the customer's visit.
   `payment_link` is null when the account has no active link. One is made when an agent includes it.
-- `intent` is always null until the AI part is built.
+- `intent` (also on each inbox row and on the case's `customer_replies`): what the AI read the latest customer
+  email as, one of the intent names or `"Unclear"`; null until the AI has read it (a few seconds after it
+  arrives; when the AI is down the worker tries again later). The details are on the email in the trail.
 
 **Trail:** `GET /payflow/conversations/{id}/messages` (`view_conversation_history`), oldest first.
 
@@ -276,6 +279,9 @@ If an answer bounces after the conversation was closed, it opens again by itself
 {"items": [{"action": "workflow_held", "label": "Workflow placed on hold", "actor": "Agent One", "at": "2026-12-16T15:05:00Z", "reason": "Already Paid"}]}
 ```
 
+The AI shows here too: `customer_intent_suggested` (actor "System", `reason` the intent it read) and
+`ai_draft_generated` (actor the agent who asked, `reason` the draft's reference, `AID-000041`).
+
 ---
 
 ## B4. Unmatched emails (AC 13)
@@ -313,10 +319,34 @@ A sender with `id: null` is PayFlow's own address.
 
 **2. Draft.** Each user has their own.
 
-- `GET /payflow/conversations/{id}/draft` → `{sender_identity_id, subject, body, attachments, based_on_version, updated_at}`
-- `POST /payflow/conversations/{id}/draft` `{"sender_identity_id": 3, "subject": "...", "body": "..."}`: save
-  a moment after typing stops. `body` is plain text.
+- `GET /payflow/conversations/{id}/draft` → `{sender_identity_id, subject, body, attachments, based_on_version, updated_at, ai_draft_id}`
+- `POST /payflow/conversations/{id}/draft` `{"sender_identity_id": 3, "subject": "...", "body": "...", "ai_draft_id": 41}`:
+  save a moment after typing stops. `body` is plain text. `ai_draft_id`: the AI draft the text started from
+  (below), sent with every save; leave it out when the agent writes by hand. 404 when it is not of this
+  conversation.
 - `POST /payflow/conversations/{id}/draft/delete`: discard, with its files.
+
+**AI draft (PAYFLOW-286).** `POST /payflow/conversations/{id}/ai-draft`, body optional: the AI drafts an answer to
+the latest customer email. Regenerate is the same call with `{"note": "shorter please", "previous_draft_id": 41}`;
+every call gives a new draft, the earlier ones are kept. Answer:
+`{id, reference, message_id, intent, subject, body, include_payment_link, source, note, regenerated_from_id,
+created_at}`. Nothing is sent or saved as the agent's draft: put `subject` and `body` in the editor and tick
+"include payment link" when `include_payment_link` is true. Every draft is checked in code first (no typed amounts,
+no settlement or discount, only the client's ways to pay, no threats, the required wording, ...); one that keeps
+breaking a rule comes back as a short, safe acknowledgment with `source: "fallback"` (else `"ai"`): show it as a
+starting point. Needs `generate_ai_drafts` with `send_customer_responses` (`allowed_actions.ai_draft`); 409
+`conversation_closed`; 429 `ai_draft_limit` after 20 drafts for the same customer email (show `message`; a new
+email from the customer starts again); 502 `service_unavailable` when the AI cannot be reached (the agent writes
+their own).
+
+**AI evaluation export.** `GET /payflow/reports/reply-ai/export?format=csv|json&client_id=&date_from=&date_to=`:
+one row per agent reply that went out, newest first (at most 5000): the customer's email, the AI's intent and
+confidence next to the agent's, the label, the AI draft the reply started from (`ai_draft`) and every AI draft made
+for that email (`ai_drafts_for_email`), the text sent, what the AI got wrong on the way, the model. `date_from` and
+`date_to` as the inbox's received dates: a day (all of it) or a time. Every text is masked (no name, email,
+phone or account number). JSON adds a `summary` (labels, how often the agent agreed with the AI's intent, AI drafts
+made, fallbacks). For judging the AI, not for training it.
+Needs `view_ai_audit_trail`; only the clients and portfolios where the user holds it.
 
 **3. Files.** `POST /payflow/conversations/{id}/attachments` (multipart, field `file`), one at a time.
 pdf, png, jpg, docx, xlsx, csv, txt; 10 MB each, 20 MB together. Remove with
@@ -331,7 +361,8 @@ Error: 400 `file_refused`: show `message`.
 {
   "subject": "Re: Payment reminder", "body": "Thank you, we will check.", "sender_identity_id": 3,
   "attachment_ids": [12], "include_payment_link": false,
-  "expected_version": 7, "idempotency_key": "5b0c5c2e-6f0e-4f0e-9d53-0b5d2a7f1c11"
+  "expected_version": 7, "idempotency_key": "5b0c5c2e-6f0e-4f0e-9d53-0b5d2a7f1c11",
+  "ai_draft_id": 41, "intent": "Financial Hardship"
 }
 ```
 
@@ -342,10 +373,16 @@ Error: 400 `file_refused`: show `message`.
 - `idempotency_key` is a new random value for **each press of Send**. Use the same one only when the same
   request is repeated because the network failed. That way the customer never gets two copies.
 - Disable the button while sending.
+- `ai_draft_id` (optional): the AI draft the text started from. `intent` (optional): what the customer's email is
+  about, one of the intent names; show the AI's (the conversation's `intent`) for the agent to confirm or change.
+  Changing it needs `correct_customer_intent` (`allowed_actions.correct_intent`); without it only the AI's may be
+  sent. `"Unclear"` is not an intent to send: the agent picks one, or it is left out. Kept to evaluate the AI:
+  the reply is labelled "Accepted without changes" (the AI draft's text as it was, spacing aside), "Modified" or
+  "Manual" (no AI draft). The whole AI part for FE: `docs/REPLY_AI_FE.md`.
 
 | Error | What to do |
 |---|---|
-| 400 `reply_invalid` | `errors` has every problem: `[{"field": "body", "code": "empty_message", "message": "..."}]`. Show each at its field. Codes: `empty_message`, `no_sender`, `sender_not_eligible`, `plans_not_enabled`, `partial_not_enabled`, `payment_link_unavailable`, `restricted` |
+| 400 `reply_invalid` | `errors` has every problem: `[{"field": "body", "code": "empty_message", "message": "..."}]`. Show each at its field. Codes: `empty_message`, `no_sender`, `sender_not_eligible`, `plans_not_enabled`, `partial_not_enabled`, `payment_link_unavailable`, `restricted`, `ai_draft_not_found`, `unknown_intent`, `intent_not_allowed` |
 | 400 `reply_blocked` | A compliance rule. Show `message`; `errors[0].next_at` is when it is allowed again (may be null). The draft stays |
 | 409 `conversation_changed` | "Another agent replied / the customer wrote while you were typing". `errors[0]` = `{"current_version": 8, "last_agent_reply": {"user_name": "Agent Two", "at": "..."}}`. Reload the trail, keep the text, let the agent press Send again (with the new version and a new key) |
 | 409 `conversation_closed` | Offer Reopen |
@@ -395,7 +432,7 @@ After a resume at most one waiting message goes out, not everything that was mis
 
 ```json
 {
-  "customer_replies": {"total": 2, "conversation_id": 31, "code": "CR-7F3A91C2", "latest_reply": "I already paid this.", "latest_received_at": "2026-12-16T15:00:00Z", "status": "Awaiting Agent Reply", "acknowledgment": {"status": "pending", "label": "Pending"}, "intent": null},
+  "customer_replies": {"total": 2, "conversation_id": 31, "code": "CR-7F3A91C2", "latest_reply": "I already paid this.", "latest_received_at": "2026-12-16T15:00:00Z", "status": "Awaiting Agent Reply", "acknowledgment": {"status": "pending", "label": "Pending"}, "intent": "Already Paid"},
   "workflow_hold": {"workflow": {"name": "Early Stage", "status": "Active", "next_scheduled": "Reminder 2", "next_scheduled_at": "2026-12-18T14:00:00Z"}, "hold": null, "can_hold": true, "can_resume": false}
 }
 ```
@@ -539,8 +576,8 @@ A limited user gets 404 for everything outside their portfolios and cannot run i
 
 ## B11. FE only, nothing from this API
 
-Email preview, SMS "Coming Soon", demo role switcher, loading and empty states, AI draft and intent
-buttons (hide or disable them until the AI part exists).
+Email preview, SMS "Coming Soon", demo role switcher, loading and empty states. (The AI draft and intent are
+in B5; show their buttons by `allowed_actions.ai_draft` and `allowed_actions.correct_intent`.)
 
 ## B12. Acceptance criteria
 

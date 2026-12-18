@@ -71,6 +71,10 @@ class ConversationState:
         )
         conversation.last_activity_at = utcnow()
         message = self._add_inbound(conversation, email, "customer", match.sender_differs)
+        # The AI suggests what the email is about, for the agent (reply_assist/intents.py).
+        from app.modules.payflow.services.reply_assist.intents import enqueue_classification
+
+        enqueue_classification(self.db, message, account.id)
         self.audit(
             conversation,
             "email_linked" if linked_by else "email_received",
