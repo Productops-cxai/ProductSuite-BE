@@ -106,8 +106,8 @@ SAFE = ("Thank you for your message. We have received it, and a member of our te
         "to you.")
 
 
-def read_as(monkeypatch, intent, confidence=90):
-    fake = FakeAI({"intent": intent, "confidence": confidence, "reason": "x"})
+def read_as(monkeypatch, intent, confidence=90, others=()):
+    fake = FakeAI({"intent": intent, "confidence": confidence, "reason": "x", "other_intents": list(others)})
     monkeypatch.setattr(intents, "call_llm", fake)
     return fake
 
@@ -207,6 +207,63 @@ def test_the_email_is_read_first_when_it_was_not_yet(w, monkeypatch):
     assert w.db.get(AiDraft, data["id"]).intent == "Financial Hardship"
     assert fake.shown()["how_to_answer"] == HOW_TO_ANSWER["Financial Hardship"]
     assert len(reader.calls) == 1 and w.db.query(Intent).filter_by(message_id=message.id).count() == 1
+
+
+def test_the_ai_knows_what_else_the_email_is_about(w, monkeypatch):
+    fake = ai(monkeypatch, ACKNOWLEDGMENT.replace("Hello,", "Hi {{first_name}},"), include_payment_link=True)
+    read_as(monkeypatch, "Already Paid", others=["Stop Communication Request"])
+    message = write(w, text="I paid this last week, please stop emailing me.")
+
+    data = ask(w, message.conversation_id).json()
+
+    shown = fake.shown()
+    assert shown["other_intents"] == ["Stop Communication Request"] and "other_intents" in drafts.SYSTEM_PROMPT
+    assert shown["how_to_answer"] == HOW_TO_ANSWER["Already Paid"]
+    assert shown["may_ask_for_payment"] is False and data["include_payment_link"] is False
+    assert w.db.get(AiDraft, data["id"]).context["other_intents"] == ["Stop Communication Request"]
+
+
+@pytest.mark.parametrize(
+    "intent, others, may_ask",
+    [
+        ("Payment Plan Request", [], True),
+        ("Payment Plan Request", ["Stop Communication Request"], False),  # also asks us to stop
+        ("Payment Plan Request", ["Balance Dispute / Proof Request"], False),
+        ("Payment Plan Request", ["Attorney Representation"], False),
+        ("Payment Plan Request", ["Already Paid"], True),  # "I paid part, can I pay the rest monthly?"
+        ("Already Paid", ["Payment Plan Request"], False),
+    ],
+)
+def test_what_else_an_email_is_about_can_stop_the_payment_ask(intent, others, may_ask):
+    options = ["pay in full", "set up a payment plan"]
+    assert drafts.may_ask_for_payment(options, intent, {}, others) is may_ask
+
+
+FRENCH = "Bonjour {{first_name}},\n\nMerci pour votre message. Notre équipe va vérifier.\n\n"
+
+
+@pytest.mark.parametrize(
+    "body, signed",
+    [
+        (FRENCH + "Kind regards,\n{{brand_name}}", FRENCH + "Cordialement,\n{{brand_name}}"),  # the AI left it
+        (FRENCH + "Cordialement,\n{{brand_name}}", FRENCH + "Cordialement,\n{{brand_name}}"),
+        (DRAFT, DRAFT),  # English: as it is
+        ("Hi {{first_name}},\n\nThank you, merci.\n\nKind regards,\n{{brand_name}}",
+         "Hi {{first_name}},\n\nThank you, merci.\n\nKind regards,\n{{brand_name}}"),  # one French word is not French
+    ],
+)  # fmt: skip
+def test_a_french_draft_is_signed_in_french(body, signed):
+    assert drafts.signed_in_language(body) == signed
+
+
+def test_the_agent_gets_the_french_sign_off(w, monkeypatch):
+    ai(monkeypatch, FRENCH + "Kind regards,\n{{brand_name}}")
+    message = write(w, text="Bonjour, est-ce que je peux payer en plusieurs fois ?")
+
+    data = ask(w, message.conversation_id).json()
+
+    assert data["body"] == ("Bonjour Jane,\n\nMerci pour votre message. Notre équipe va vérifier.\n\n"
+                            "Cordialement,\nCLIENT X")  # fmt: skip
 
 
 def test_no_payment_is_asked_for_when_a_lawyer_writes(w, monkeypatch):

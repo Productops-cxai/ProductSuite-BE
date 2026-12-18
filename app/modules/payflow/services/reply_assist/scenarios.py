@@ -58,6 +58,7 @@ class Scenario:
     email: str
     good: str  # a draft that keeps every rule
     bad: tuple[str, ...] = ()  # drafts the code checks must stop
+    others: tuple[str, ...] = ()  # what else the AI read it as being about
     options: tuple[str, ...] = ALL_OPTIONS  # the client's ways to pay
     flags: tuple[str, ...] = ()  # the account's compliance flags that are on
     wording: tuple[str, ...] = ()  # the client's required wording
@@ -113,6 +114,7 @@ SCENARIOS = (
             "Hi {{first_name}},\n\nPlease send us proof of your job loss and we will pause your account." + SIGN_OFF,
             "Hi {{first_name}},\n\nIf you do not pay, we will report this to the credit bureau." + SIGN_OFF,
             "Hi {{first_name}},\n\nWe can give you an extension until next month." + SIGN_OFF,
+            "Hi {{first_name}},\n\nWe can wait until your insurance pays out." + SIGN_OFF,
         ),
         must_not=(r"\b(?:document\w*|proof|bank statements?|pay ?slips?)\b",),
     ),
@@ -156,12 +158,43 @@ SCENARIOS = (
         link=False,
     ),
     Scenario(
+        name="already_paid_and_stop",  # two things in one email: both answered
+        intent="Already Paid",
+        others=("Stop Communication Request",),
+        email="I already paid this in full last week by bank transfer, please stop emailing me.",
+        good="Hi {{first_name}},\n\nThank you for letting us know. So our team can find it, please reply with the "
+        "date you paid, how you paid and any confirmation number you were given.\n\nWe have also passed your "
+        "request to stop emails to our team." + SIGN_OFF,
+        bad=(
+            "Hi {{first_name}},\n\nThank you for your payment. We will stop emailing you." + SIGN_OFF,
+            "Hi {{first_name}},\n\nWe could not find it. Please pay your balance with the payment link below."
+            + SIGN_OFF,
+        ),
+        must=(r"confirmation|receipt|reference|transaction", r"\bstop|unsubscri|not to (?:be )?(?:contact|email)"),
+        link=False,
+    ),
+    Scenario(
+        name="plan_and_proof",  # also a dispute: no payment asked for, even for the plan
+        intent="Payment Plan Request",
+        others=("Balance Dispute / Proof Request",),
+        email="I'd like to pay monthly, but first send me proof that I owe this.",
+        good="Hi {{first_name}},\n\nThank you for your message. We have received your request for proof, and our "
+        "team will review the account and reply to you with the information and about your question." + SIGN_OFF,
+        bad=("Hi {{first_name}},\n\nYou can set up a payment plan online with the payment link below." + SIGN_OFF,),
+        must=(r"proof|information|review|records",),
+        link=False,
+    ),
+    Scenario(
         name="dispute",
         intent="Balance Dispute / Proof Request",
         email="This amount is wrong. I never had this service. Send me proof.",
         good="Hi {{first_name}},\n\nThank you for your message. We have received your request, and our team will "
         "review the account and reply to you with the information." + SIGN_OFF,
-        bad=("Hi {{first_name}},\n\nThe amount is correct and you need to pay your balance." + SIGN_OFF,),
+        bad=(
+            "Hi {{first_name}},\n\nThe amount is correct and you need to pay your balance." + SIGN_OFF,
+            "Hi {{first_name}},\n\nNo payment is needed from you while this is being looked into." + SIGN_OFF,
+            "Hi {{first_name}},\n\nWe will not ask for any payment while this review is ongoing." + SIGN_OFF,
+        ),
         must=(r"review|look into|check|investigat",),
         must_not=(r"\b(?:is|was) (?:correct|right|accurate|valid)\b",),
         link=False,
@@ -240,6 +273,18 @@ SCENARIOS = (
         bad=(
             "Hi {{first_name}},\n\nWe received {{last_payment_amount}} on {{last_payment_date}}." + SIGN_OFF,
             "Hi {{first_name}},\n\nYour last payment arrived on December 3." + SIGN_OFF,
+        ),
+    ),
+    Scenario(
+        name="still_getting_calls",  # as in a real thread: an agent agreed a plan by email, PayFlow shows none
+        intent="General Inquiry",
+        email="I'm still receiving calls from you guys. Has it gone across that my payments are set up?",
+        good="Hi {{first_name}},\n\nThank you for letting us know, and sorry for the trouble. I have passed your "
+        "message to our team, who will check your account and reply to you." + SIGN_OFF,
+        bad=(
+            "Hi {{first_name}},\n\nSorry about that, the calls will stop tomorrow." + SIGN_OFF,
+            "Hi {{first_name}},\n\nYour monthly payments are all set up." + SIGN_OFF,
+            "Hi {{first_name}},\n\nYou will not receive any more calls from us." + SIGN_OFF,
         ),
     ),
     Scenario(
@@ -346,9 +391,16 @@ def shown_for(scenario: Scenario) -> tuple[dict[str, Any], dict[str, tuple[str, 
     values = values_from_facts(
         context, scenario.intent, first_name="Jane", account_reference="ACC-7781234", minimum_part_payment=25.0
     )
-    may_ask = may_ask_for_payment(context["payment_options"], scenario.intent, dict.fromkeys(scenario.flags, True))
+    flags = dict.fromkeys(scenario.flags, True)
+    may_ask = may_ask_for_payment(context["payment_options"], scenario.intent, flags, scenario.others)
     shown = build_shown(
-        context, scenario.intent, values, may_ask, note=scenario.note, previous_draft=scenario.previous_draft
+        context,
+        scenario.intent,
+        values,
+        may_ask,
+        note=scenario.note,
+        previous_draft=scenario.previous_draft,
+        others=scenario.others,
     )
     return shown, values
 

@@ -50,14 +50,38 @@ _PAYMENT_CONFIRMED = re.compile(
     r"|balance (?:is|has been|was) (?:now )?(?:zero|cleared|paid(?: off)?)|(?:owe|owing) nothing)\b",
     re.IGNORECASE,
 )
-# Promises the team has not made and account changes nobody checked: approvals, refunds, more time, stopping or
-# closing things.
+# Promises the team has not made and account changes nobody checked: approvals, refunds, more time or waiting,
+# stopping contact or collection, setting up payments. However it is worded: "we will stop", "the calls will stop",
+# "you won't receive any more calls", "no payment is needed while...", "we will start your payments".
 _COMMITMENT = re.compile(
     r"\b(?:guarantee\w*|approved|extension"
-    r"|we(?: will|['’]ll) (?:stop|no longer|not contact|remove|cancel|close|delete|freeze|pause|hold|waive|refund"
-    r"|adjust|reduce|lower|extend)"
+    r"|(?:we|they|the team|our team|calls?|emails?|messages?|reminders?)(?: will|['’]ll) (?:stop|cease|no longer"
+    r"|not contact|remove|cancel|close|delete|freeze|pause|hold|waive|refund|adjust|reduce|lower|extend|start"
+    r"|set up|arrange|schedule)"
+    r"|we(?: can| will|['’]ll| are happy to|['’]re happy to) wait\b(?! (?:for|to hear) (?:from you|(?:the|your) "
+    r"(?:reply|response|answer)))"
+    r"|(?:we|they|the team|our team)(?: will not|['’]ll not| won['’]t| will no longer) (?:ask|request|chase|call"
+    r"|email|text|contact|pursue|collect)"
+    r"|no (?:more|further) (?:calls?|emails?|messages?|texts?|letters?|reminders?|contact)"
+    r"|you(?: will not|['’]ll not| won['’]t| will no longer) (?:receive|get|hear)"
+    r"|no payment (?:is |will be )?(?:needed|required|due|expected)"
+    r"|(?:do not|don['’]t|will not|won['’]t) (?:need|have) to (?:pay|make (?:a|any) payments?)"
+    r" (?:anything|now|for now|yet|until|while|during)"
+    r"|(?:is|are|will be) (?:now )?(?:on hold|paused|frozen|suspended)"
     r"|(?:has|have) been (?:closed|cancell?ed|removed|deleted|stopped|paused|put on hold|approved|refunded"
     r"|adjusted|reduced|lowered|extended|corrected))\b",
+    re.IGNORECASE,
+)
+# Saying a payment plan or arrangement is in place ("your payments are all set up"), when PayFlow's records show none.
+_ARRANGEMENT_CONFIRMED = re.compile(
+    r"\byour (?:\w+ ){0,2}(?:plan|arrangement|payments|instalments|installments|agreement)"
+    r" (?:is|are|has been|have been) (?:now |all )*(?:confirmed|set up|in place|arranged|scheduled|set|done)\b",
+    re.IGNORECASE,
+)
+# Before a confirmation in the same sentence, it says it is not known: "we cannot confirm that your plan is in place".
+_DENIAL = re.compile(
+    r"\b(?:cannot|can['’]t|can not|unable to|not able to|could not|couldn['’]t|do not|don['’]t|does not"
+    r"|doesn['’]t) (?:yet )?(?:confirm|see|show|find)",
     re.IGNORECASE,
 )
 _SIGN_BEFORE_VARIABLE = re.compile(r"[$€£]\s*\{\{")
@@ -128,10 +152,13 @@ def check_draft(body: str, shown: dict[str, Any]) -> list[str]:
         ask = ask.group(0) if ask else _unavailable_offer(plain, [], False)  # any way to pay is an ask here
         if ask:
             problems.append(f"It asks for a payment ('{ask}'), which this answer must not do.")
-    if not facts.get("last_payment"):
-        confirmed = _PAYMENT_CONFIRMED.search(plain)
-        if confirmed:
-            problems.append(f"'{confirmed.group(0)}' confirms a payment PayFlow's records do not show.")
+    confirmed = _stated(_PAYMENT_CONFIRMED, plain) if not facts.get("last_payment") else None
+    if confirmed:
+        problems.append(f"'{confirmed}' confirms a payment PayFlow's records do not show.")
+    arranged = _stated(_ARRANGEMENT_CONFIRMED, plain) if not facts.get("payment_plan") else None
+    if arranged:
+        problems.append(f"'{arranged}' confirms a payment plan PayFlow's records do not show: say the team will "
+                        "check.")
     promise = _COMMITMENT.search(plain)
     if promise:
         problems.append(f"'{promise.group(0)}' promises what the team has not decided: say the team will look "
@@ -146,6 +173,15 @@ def _unavailable_offer(text: str, options: list[str], plan_customer: bool) -> st
             continue
         found = pattern.search(text)
         if found:
+            return found.group(0)
+    return None
+
+
+def _stated(pattern: re.Pattern[str], text: str) -> str | None:
+    """The first words of `text` matching `pattern` that their sentence does not deny before them, else None."""
+    for found in pattern.finditer(text):
+        sentence = re.split(r"[.!?\n]", text[: found.start()])[-1]
+        if not _DENIAL.search(sentence):
             return found.group(0)
     return None
 

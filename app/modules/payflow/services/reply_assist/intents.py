@@ -43,9 +43,11 @@ INTENTS: dict[str, str] = {
     "Already Paid": "says they already paid",
     "Payment Failure / Technical Issue": "a payment did not go through, or the payment page or link does not work",
     "Wrong Customer / Account": "says it is not their debt, or we have the wrong person or account",
-    "Stop Communication Request": "asks us to stop contacting them, or to unsubscribe",
+    "Stop Communication Request": "asks us to stop contacting them, or to unsubscribe (not a complaint about our "
+    "calls or emails that asks about something else: that is about what it asks)",
     "Attorney Representation": "says a lawyer, attorney or legal representative handles the debt",
-    "General Inquiry": "another question about the account, the balance, a date or who we are",
+    "General Inquiry": "another question about the account, the balance, a date, their payment arrangement or who "
+    "we are",
     "Other": "a clear message that fits none of the above",
 }
 UNCLEAR = "Unclear"
@@ -53,7 +55,7 @@ UNCLEAR = "Unclear"
 MIN_CONFIDENCE = 60
 MAX_OTHER_INTENTS = 2
 MAX_REASON_CHARS = 300
-PROMPT_VERSION = "reply-intent-v1"
+PROMPT_VERSION = "reply-intent-v2"
 DONE, FAILED = "done", "failed"
 
 SCHEMA = {
@@ -75,7 +77,8 @@ the agent who answers it sees that at once. Choose the one intent that fits the 
 - "{UNCLEAR}": the email does not say enough to tell (e.g. only "ok", "call me", an empty or cut-off reply).
 other_intents: up to {MAX_OTHER_INTENTS} more intents the same email also has (e.g. hardship and a payment plan
 request), most important first; leave it empty when there are none.
-Use the earlier messages only to understand the email (e.g. "yes please" after we offered a payment plan).
+Both come only from what this email says. Use the earlier messages only to understand it (e.g. "yes please" after
+we offered a payment plan); never add what only the earlier messages say.
 confidence: 0-100, how sure you are; below {MIN_CONFIDENCE} when the email could mean more than one thing.
 reason: one short sentence for the agent saying what in the email shows it. Personal details are hidden as
 [customer name], [email], [number] and similar: never guess them.

@@ -79,11 +79,64 @@ def test_only_the_variables_given():
         ("The charge has been refunded to your card.", "'has been refunded' promises"),  # unverified changes
         ("We'll adjust the balance for you.", "'We'll adjust' promises"),
         ("We can give you an extension.", "'extension' promises"),
+        # However the promise is worded (a real agent's thread, and the real model).
+        ("Sorry about the calls. They will stop tomorrow.", "'They will stop' promises"),
+        ("The calls will stop once our team updates your file.", "'calls will stop' promises"),
+        ("Our team will pause collection while it checks.", "'Our team will pause' promises"),
+        ("You will not receive any more calls.", "'You will not receive' promises"),
+        ("You won't hear from us again.", "'You won't hear' promises"),
+        ("There will be no more calls.", "'no more calls' promises"),
+        ("We will start your monthly payments at the end of the month.", "'We will start' promises"),
+        ("We can wait until your insurance pays out.", "'We can wait' promises"),
+        ("We'll wait for your insurance to pay out.", "'We'll wait' promises"),
+        ("No payment is needed from you while this is being looked into.", "'No payment is needed' promises"),
+        ("We will not ask for any payment while this review is ongoing.", "'We will not ask' promises"),
+        ("The team won't call you again.", "'The team won't call' promises"),
+        ("You don't need to pay anything until the review is done.", "'don't need to pay anything' promises"),
+        ("Your account is on hold for now.", "'is on hold' promises"),
     ],
 )
 def test_each_rule(text, problem):
     found = problems(text)
     assert len(found) == 1 and found[0].startswith(problem), found
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Our team will look into it and reply to you.",
+        "The team will review the account and reply with the information.",
+        "You don't have to pay everything at once: you can set up a payment plan with the payment link below.",
+        "You can set up a payment plan online with the payment link below.",
+        "We will wait for your reply.",
+        "We will wait to hear from you.",
+        "If it still does not work, reply to this email and our team will help.",
+    ],
+)
+def test_what_is_not_a_promise_passes(text):
+    assert problems(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Your payment plan is confirmed.", "Your monthly payments are all set up.", "Your plan has been set up.",
+     "Your plan is all done."],
+)  # fmt: skip
+def test_a_plan_is_confirmed_only_when_the_records_show_it(text):
+    found = problems(text)
+    assert len(found) == 1 and found[0].endswith("confirms a payment plan PayFlow's records do not show: say the "
+                                                 "team will check."), found  # fmt: skip
+    on_plan = {"last_payment": None, "payment_plan": {"status": "Active"}}
+    assert problems(text, account=on_plan) == []
+
+
+def test_saying_it_cannot_be_confirmed_is_fine():
+    assert problems("I cannot confirm that your plan is in place yet. The team will check it.") == []
+    assert problems("Our records do not show that your payments are set up.") == []
+    assert problems("I can't confirm that your payment has been received.") == []
+    # Only a denial in the same sentence, before it.
+    found = problems("I cannot see a payment. Your plan is confirmed.")
+    assert len(found) == 1 and found[0].startswith("'Your plan is confirmed' confirms a payment plan"), found
 
 
 def test_too_long():
