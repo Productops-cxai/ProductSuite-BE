@@ -332,6 +332,7 @@ class PayflowWorkflowJobType(str, Enum):
     REASSESS_RUN = "reassess_run"
     PROCESS_INBOUND_EMAIL = "process_inbound_email"
     SEND_ACKNOWLEDGMENT = "send_acknowledgment"
+    CLASSIFY_CUSTOMER_EMAIL = "classify_customer_email"
 
 
 class PayflowOnboardingStepStatus(str, Enum):

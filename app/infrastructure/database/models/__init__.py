@@ -2398,7 +2398,10 @@ from app.infrastructure.database.models.replies import (  # noqa: E402,F401
     PayflowInboundEmailModel,
     PayflowInboundEndpointModel,
     PayflowReplyAddressModel,
+    PayflowReplyAiDraftModel,
     PayflowReplyDomainAuditModel,
+    PayflowReplyIntentModel,
+    PayflowReplyOutcomeModel,
     PayflowUserPortfolioAssignmentModel,
     PayflowWorkflowHoldModel,
 )

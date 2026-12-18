@@ -289,6 +289,22 @@ def test_call_llm_uses_together_when_chosen(together_key):
     assert payload["response_format"]["type"] == "json_schema"
 
 
+def test_quick_calls_use_the_fast_model(together_key):
+    with patch.object(llm.httpx, "post", return_value=FakeResponse()) as post:
+        llm.call_llm([], {}, quick=True)
+    assert post.call_args.kwargs["json"]["model"] == llm.settings.TOGETHER_FAST_MODEL
+    assert llm.model_name(quick=True) == f"together/{llm.settings.TOGETHER_FAST_MODEL}"
+    assert llm.model_name() == f"together/{llm.settings.TOGETHER_MODEL}"
+    with patch.object(llm.settings, "TOGETHER_FAST_MODEL", ""):  # not set: the full model
+        assert llm.model_name(quick=True) == f"together/{llm.settings.TOGETHER_MODEL}"
+
+
+def test_groq_quick_calls_keep_its_one_model(groq_key):
+    with patch.object(llm.httpx, "post", return_value=FakeResponse()) as post:
+        llm.call_llm([], {}, quick=True)
+    assert post.call_args.kwargs["json"]["model"] == llm.settings.GROQ_MODEL
+
+
 def test_call_llm_unknown_provider():
     with patch.object(llm.settings, "LLM_PROVIDER", "openrouter"):
         with pytest.raises(ServiceUnavailableError, match="Unknown LLM_PROVIDER 'openrouter'"):
