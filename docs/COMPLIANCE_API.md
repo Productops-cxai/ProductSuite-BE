@@ -239,8 +239,10 @@ Optional for both: `"record": true` to keep the result in the audit log.
 Operations Admin only. Query (optional): `entity_type` (`rule`, `holiday`, `client`, `account`, ...), `rule_id`, `client_id`, `account_id`, `limit` (default 100, max 500), `offset`.
 
 ```json
-{"audit": [{"id": 1, "entity_type": "rule", "entity_id": 12, "rule_id": 12, "rule_name": "...", "client_id": null, "account_id": null, "event": "Rule activated", "reason": "...", "before": {}, "after": {}, "approval": "...", "by": "...", "at": "..."}], "total": 120}
+{"audit": [{"id": 1, "entity_type": "rule", "entity_id": 12, "rule_id": 12, "rule_name": "...", "client_id": null, "client_name": null, "account_id": null, "account_reference": null, "event": "Rule activated", "reason": "...", "before": {}, "after": {}, "approval": "...", "by": "...", "at": "..."}], "total": 120}
 ```
+
+`client_name` and `account_reference` (the account number staff know) come with every entry, so FE can offer Client and Account filters by name and number, and search them. Both are `null` when the entry has no client or account, or when it was deleted since. The rule history (`GET /compliance/rules/{id}/history`) returns the same fields in its `audit` list.
 
 ---
 

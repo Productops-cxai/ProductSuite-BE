@@ -28,6 +28,7 @@ from app.core.exceptions import (
     ValidationAppError,
 )
 from app.infrastructure.database.models import (
+    PayflowAccountModel,
     PayflowClientModel,
     PayflowComplianceAuditModel,
     PayflowComplianceHolidayModel,
@@ -682,7 +683,7 @@ class ComplianceRuleService:
                 }
                 for v in versions
             ],
-            "audit": [serialize_audit(a) for a in audit],
+            "audit": self._serialize_audit(audit),
         }
 
     # ----------------------------------------------------------------- write
@@ -1009,7 +1010,30 @@ class ComplianceRuleService:
             .limit(max(1, min(int(limit), 500)))
             .all()
         )
-        return {"audit": [serialize_audit(a) for a in rows], "total": total}
+        return {"audit": self._serialize_audit(rows), "total": total}
+
+    def _serialize_audit(self, rows: list[PayflowComplianceAuditModel]) -> list[dict[str, Any]]:
+        """Adds the client name and account reference, so they can be searched and filtered."""
+        client_ids = {r.client_id for r in rows if r.client_id is not None}
+        account_ids = {r.account_id for r in rows if r.account_id is not None}
+        clients = dict(
+            self.db.query(PayflowClientModel.id, PayflowClientModel.name)
+            .filter(PayflowClientModel.id.in_(client_ids))
+            .all()
+        ) if client_ids else {}
+        accounts = dict(
+            self.db.query(PayflowAccountModel.id, PayflowAccountModel.account_reference)
+            .filter(PayflowAccountModel.id.in_(account_ids))
+            .all()
+        ) if account_ids else {}
+        return [
+            {
+                **serialize_audit(r),
+                "client_name": clients.get(r.client_id),
+                "account_reference": accounts.get(r.account_id),
+            }
+            for r in rows
+        ]
 
 
 def serialize_holiday(row: PayflowComplianceHolidayModel) -> dict[str, Any]:
