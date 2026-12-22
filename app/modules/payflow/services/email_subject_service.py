@@ -176,25 +176,23 @@ class PayflowEmailSubjectService:
             search=normalize_subject(search) or None,
         )
 
-    def _sender_filter_options(self, client_ids: list[int] | None) -> list[str]:
-        """Distinct From addresses already used on tracked emails (for the Sender filter)."""
+    def _sender_filter_options(self, filters: SubjectFilters) -> list[str]:
+        """From addresses already used on tracked emails of the selected client, or of every
+        client the user may see when none is selected. The other filters do not narrow the list."""
         q = (
             self.db.query(C.from_email)
             .filter(
                 C.channel == "Email",
                 C.from_email.isnot(None),
                 C.subject_key.isnot(None),
+                filters.scope.account_clause(C.client_id, C.account_id),
             )
             .distinct()
         )
-        if client_ids is not None:
-            q = q.filter(C.client_id.in_(client_ids or [-1]))
-        values = []
-        for (email,) in q.order_by(C.from_email.asc()).all():
-            cleaned = (email or "").strip()
-            if cleaned and cleaned not in values:
-                values.append(cleaned)
-        return values
+        if filters.client_ids is not None:
+            q = q.filter(C.client_id.in_(filters.client_ids))
+        # The filter ignores case, so one address is one option however it was written.
+        return sorted({(email or "").strip().lower() for (email,) in q.all()} - {""})
 
     def _conditions(self, filters: SubjectFilters) -> list[Any]:
         conditions = [C.channel == "Email", C.subject_key.isnot(None), C.sent_at.isnot(None)]
@@ -366,7 +364,7 @@ class PayflowEmailSubjectService:
 
     # ------------------------------------------------------------------ dashboard section
 
-    def _filter_options(self, user: UserModel) -> dict[str, Any]:
+    def _filter_options(self, user: UserModel, filters: SubjectFilters) -> dict[str, Any]:
         allowed = self._visible_client_ids(user)
         clients = self.db.query(PayflowClientModel)
         portfolios = self.db.query(PayflowPortfolioModel)
@@ -401,7 +399,7 @@ class PayflowEmailSubjectService:
             ],
             "reminder_stages": list(REMINDER_STAGES),
             "purposes": list(MESSAGE_PURPOSES),
-            "senders": self._sender_filter_options(allowed),
+            "senders": self._sender_filter_options(filters),
         }
 
     def _measurement(self) -> dict[str, Any]:
@@ -431,7 +429,7 @@ class PayflowEmailSubjectService:
         elif sort != "completed" or not descending:
             rows.sort(key=lambda r: r[sort], reverse=descending)
         return {
-            "filter_options": self._filter_options(user),
+            "filter_options": self._filter_options(user, filters),
             "measurement": self._measurement(),
             "leaders": leaders,
             "rows": rows,

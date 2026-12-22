@@ -104,6 +104,7 @@ Dashboard section. Query: shared filters, plus `sort` (`completed` default; any 
 }
 ```
 
+- `filter_options.senders` = the From addresses already used by the selected `client_id` (lower case). Without `client_id`: those of all the user's clients. The other options always list everything the user may see.
 - `leaders.*` is a row (same shape as `rows[]`) or `null`. `conversion` is `null` when no subject has enough delivered emails.
 - `unattributed_payments` = successful payments in the period that could not be credited to any message.
 

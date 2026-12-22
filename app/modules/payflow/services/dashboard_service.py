@@ -699,13 +699,13 @@ class PayflowDashboardService:
             rate = None if i == 0 else (f"{(value / prev * 100):.1f}%" if prev else "0%")
             drop = None if i == 0 else f"−{max(0, prev - value):,}"
             bar = min(100.0, (value / base) * 100) if base else 0
-            # Comm stages → comms filter; payment stages → cases (confirmed outcomes).
+            # Comm stages, and checkout started from a message → comms filter; Paid → cases.
             href_map = {
                 "Sent": "/payflow/comms?status=Sent",
                 "Delivered": "/payflow/comms?status=Delivered",
                 "Opened / Read": "/payflow/comms?status=Opened%20%2F%20Read",
                 "Clicked": "/payflow/comms?status=Payment%20Link%20Clicked",
-                "Payment Initiated": "/payflow/cases",
+                "Payment Initiated": "/payflow/comms?status=Payment%20Link%20Clicked",
                 "Paid": "/payflow/cases?status=Resolved",
             }
             href = href_map.get(label)
