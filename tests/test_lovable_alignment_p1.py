@@ -100,6 +100,13 @@ def test_bad_date_filters_are_refused(client, admin_token):
         assert response.status_code == 400, params
 
 
+def test_payment_initiated_opens_the_clicked_communications(client, admin_token):
+    response = client.get("/payflow/dashboard", headers=_auth(admin_token))
+    links = {step["label"]: step["href"] for step in response.json()["funnel"]}
+    assert links["Payment Initiated"] == "/payflow/comms?status=Payment%20Link%20Clicked"
+    assert links["Paid"] == "/payflow/cases?status=Resolved"
+
+
 # --------------------------------------------------------------------------- 8
 
 
