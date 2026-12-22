@@ -883,6 +883,37 @@ def test_message_history_keeps_old_versions(db_session, admin, history):
 # --------------------------------------------------------------------------- the rest of the story
 
 
+def test_sender_options_and_filter_follow_the_selected_client(client, admin_token, db_session, history):
+    other = make_client(db_session, "Client B")
+    account = make_account(db_session, history.client)
+    for owner, subject, sender in (
+        (account, "From collections", "collections@a.example"),
+        (account, "From collections", "Collections@A.example"),
+        (account, "From payments", "payments@a.example"),
+        (make_account(db_session, other), "From B", "hello@b.example"),
+    ):
+        make_email(db_session, owner, subject).from_email = sender
+    db_session.commit()
+
+    def get(**params):
+        response = client.get(
+            "/payflow/dashboard/email-subjects",
+            params=params,
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    of_a = ["collections@a.example", "payments@a.example"]
+    assert get(client_id=history.client.id)["filter_options"]["senders"] == of_a
+    assert get(client_id=other.id)["filter_options"]["senders"] == ["hello@b.example"]
+    assert get()["filter_options"]["senders"] == sorted([*of_a, "hello@b.example"])
+
+    chosen = get(client_id=history.client.id, sender="collections@a.example")
+    assert [(row["subject"], row["sent"]) for row in chosen["rows"]] == [("From collections", 2)]
+    assert chosen["filter_options"]["senders"] == of_a  # still offered, to switch to
+
+
 def test_purpose_filter(db_session, admin, history):
     result = section(db_session, admin, purpose="Firm Reminder")
     assert [row["subject"] for row in result["rows"]] == [FIRM]
