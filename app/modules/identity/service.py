@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import settings
-from app.core.exceptions import ConflictError, NotFoundError, UnauthorizedError, ValidationAppError
+from app.core.exceptions import NotFoundError, UnauthorizedError, ValidationAppError
 from app.core.request_context import get_frontend_url
 from app.core.security import (
     create_access_token,
@@ -568,9 +568,6 @@ class IdentityService:
         PayflowNotificationService(self.db).notify_invitation_requested(user)
 
     def preview_activation(self, token: str) -> dict:
-        owner = self._activation_owner(token)
-        if owner is not None and owner.status == UserStatus.ACTIVE.value:
-            raise ConflictError("This account is already active. Please sign in.")
         row = self._get_valid_auth_token(token, AuthTokenType.ACTIVATION)
         user = self.db.query(UserModel).filter(UserModel.id == row.user_id).first()
         if not user:

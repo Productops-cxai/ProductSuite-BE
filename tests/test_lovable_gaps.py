@@ -136,12 +136,12 @@ def test_expired_link_asks_the_admins_once(client, db_session, invited):
     assert note.link == f"/payflow/users/{user.id}" and "New Person" in note.title
 
 
-def test_active_account_is_told_apart_from_an_expired_link(client, db_session, invited):
+def test_used_link_is_invalid_and_asks_nobody(client, db_session, invited):
     user, token = invited
     body = {"token": token, "new_password": "Strong@12345", "confirm_password": "Strong@12345"}
     assert client.post("/auth/activate", json=body).status_code == 200
     again = client.get(f"/auth/activation/{token}")
-    assert again.status_code == 409 and "already active" in again.json()["detail"]
+    assert again.status_code == 400
     client.post(f"/auth/activation/{token}/request-invitation")
     assert requests_for(db_session, user) == []
 
@@ -177,7 +177,7 @@ def test_portfolio_shows_the_date_of_its_last_file(client, admin_token, db_sessi
     assert get(client, admin_token, f"{path}/{south.id}")["last_file_received"] == "No file received yet"
 
 
-def test_onboarding_is_a_draft_with_a_supervisor(client, admin_token, db_session):
+def test_onboarding_is_only_a_filter_and_stays_a_draft(client, admin_token, db_session):
     user = supervisor(client, db_session)
     draft, onboarding = make_client(db_session), make_client(db_session)
     draft.status = onboarding.status = "draft"
@@ -186,13 +186,13 @@ def test_onboarding_is_a_draft_with_a_supervisor(client, admin_token, db_session
         client, admin_token, f"/payflow/clients/{onboarding.id}/update", supervisor_user_ids=[str(user.id)]
     )
     detail = get(client, admin_token, f"/payflow/clients/{onboarding.id}")
-    assert (detail["status"], detail["status_label"]) == ("draft", "Onboarding")
+    assert (detail["status"], detail["status_label"]) == ("draft", "Draft")
 
     def listed(status):
         return {c["id"] for c in get(client, admin_token, "/payflow/clients", status=status)["clients"]}
 
     assert onboarding.id in listed("onboarding") and draft.id not in listed("onboarding")
-    assert draft.id in listed("draft") and onboarding.id not in listed("draft")
+    assert {draft.id, onboarding.id} <= listed("draft")
 
 
 def test_pause_and_resume_rules(client, admin_token, db_session):

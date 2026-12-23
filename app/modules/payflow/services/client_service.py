@@ -119,7 +119,7 @@ _STATUS_LABELS = {
     PayflowClientStatus.ACTIVE.value: "Active",
     PayflowClientStatus.PAUSED.value: "Paused",
 }
-# Shown, not stored: a Draft client whose setup has moved on to assigning a supervisor.
+# Only for ?status=onboarding: a Draft client with a supervisor. Everywhere else it is a Draft.
 ONBOARDING = "onboarding"
 
 _ADDED_THROUGH_LABELS = {
@@ -468,7 +468,7 @@ class PayflowClientService:
             )
         if status:
             wanted = status.strip().lower()
-            if wanted in (ONBOARDING, PayflowClientStatus.DRAFT.value):
+            if wanted == ONBOARDING:
                 q = q.filter(PayflowClientModel.status == PayflowClientStatus.DRAFT.value)
             else:
                 q = q.filter(PayflowClientModel.status == wanted)
@@ -494,14 +494,9 @@ class PayflowClientService:
             )
 
         rows = q.order_by(PayflowClientModel.name).all()
-        if status and wanted in (ONBOARDING, PayflowClientStatus.DRAFT.value):
-            rows = [c for c in rows if self._status_label(c).lower() == wanted]
+        if status and wanted == ONBOARDING:
+            rows = [c for c in rows if self._has_supervisor(c)]
         return {"clients": [self._list_item(c) for c in rows]}
-
-    def _status_label(self, client: PayflowClientModel) -> str:
-        if client.status == PayflowClientStatus.DRAFT.value and self._has_supervisor(client):
-            return ONBOARDING.capitalize()
-        return _STATUS_LABELS.get(client.status, client.status)
 
     def get_client(self, client_id: int) -> dict:
         client = self._get_or_404(client_id)
@@ -3741,7 +3736,7 @@ class PayflowClientService:
             "category": client.category,
             "industry": client.category,
             "status": client.status,
-            "status_label": self._status_label(client),
+            "status_label": _STATUS_LABELS.get(client.status, client.status),
             "client_type": client.client_type,
             "client_type_label": _CLIENT_TYPE_LABELS.get(client.client_type or "", client.client_type),
             "business_domain": client.business_domain,
