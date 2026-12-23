@@ -64,8 +64,6 @@ Replace the single Portfolio filter with a multi-select on Dashboard, Accounts, 
 
 - `status_label` can now be `Active`, `Onboarding`, `Paused` or `Draft`. `phase1StatusLabel` in `ClientsPage.tsx` turns everything except Active into Draft: show the label as it comes, and add the two options to the status filter.
 - `Onboarding` = a draft client with a supervisor assigned. Its `status` is still `draft`.
-- Add Pause / Resume buttons (permission `edit_client`): `POST /payflow/clients/{id}/pause` (Active only) and `POST /payflow/clients/{id}/resume` (Paused only). Both return the client.
-- While a client is paused, no workflow or manual email / SMS goes out. Agent answers and automatic acknowledgments to customer replies still go out. Workflows continue where they stopped after Resume.
 
 ## 10. Client email: change history
 
