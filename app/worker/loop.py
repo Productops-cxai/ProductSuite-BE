@@ -127,6 +127,21 @@ def run_maintenance(state: dict) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("overdue / auto-charge payment plan sweep failed")
 
+    # Dashboard trends: the account counts of the day, saved once at its first sweep.
+    today = _utcnow().date()
+    if state.get("daily_counts_day") != today:
+        try:
+            from app.modules.payflow.services.daily_counts_service import DailyCountsService
+
+            db = SessionLocal()
+            try:
+                DailyCountsService(db).save_today()
+            finally:
+                db.close()
+            state["daily_counts_day"] = today
+        except Exception:  # noqa: BLE001
+            logger.exception("saving the daily account counts failed")
+
     # Runs parked by a hold: resume the ones whose hold has lifted.
     try:
         from app.modules.payflow.services.workflow_execution_service import (

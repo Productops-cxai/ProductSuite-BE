@@ -165,7 +165,7 @@ class WorkflowHoldService:
         for run in self._open_runs(account.id).filter(
             PayflowWorkflowRunModel.status != PayflowWorkflowRunStatus.PAUSED_HUMAN_REVIEW.value
         ):
-            self._continue(run)
+            self.continue_run(run)
         self.db.flush()
 
     def _resume_block(self, account: PayflowAccountModel) -> str | None:
@@ -203,7 +203,7 @@ class WorkflowHoldService:
             return "Email and SMS are turned off for this Client."
         return f"The customer cannot be contacted. {'; '.join(reasons)}"
 
-    def _continue(self, run: PayflowWorkflowRunModel) -> None:
+    def continue_run(self, run: PayflowWorkflowRunModel) -> None:
         last = (
             self.db.query(PayflowWorkflowStepRunModel)
             .filter_by(run_id=run.id)

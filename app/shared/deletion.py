@@ -15,6 +15,8 @@ from app.infrastructure.database.models import (
     DeletionLogModel,
     EmailLogModel,
     PayflowNotificationModel,
+    PayflowSenderAuditModel,
+    PayflowUserAccessHistoryModel,
     PayflowUserMembershipModel,
     RefreshTokenModel,
     UserModel,
@@ -190,6 +192,13 @@ def purge_user_identity(
     from app.modules.payflow.services.replies.cleanup import forget_user
 
     forget_user(db, user)
+    db.query(PayflowUserAccessHistoryModel).filter(
+        PayflowUserAccessHistoryModel.user_id == user.id
+    ).delete(synchronize_session=False)
+    for model in (PayflowUserAccessHistoryModel, PayflowSenderAuditModel):
+        db.query(model).filter(model.actor_user_id == user.id).update(
+            {"actor_user_id": None}, synchronize_session=False
+        )
 
     logs = db.query(EmailLogModel).filter(EmailLogModel.related_user_id == user.id).all()
     for log in logs:

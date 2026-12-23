@@ -13,8 +13,10 @@ from app.infrastructure.database.models import (
     PayflowUserClientAssignmentModel,
     PayflowUserMembershipModel,
     PayflowUserPortfolioAssignmentModel,
+    UserModel,
 )
 from app.modules.payflow.reply_schemas import ReplyError
+from app.modules.payflow.services.access_history_service import record_access
 from app.shared.enums import PayflowRoleScope
 
 
@@ -56,7 +58,9 @@ class PortfolioAccessService:
             ],
         }
 
-    def save(self, user_id: UUID, clients: list[dict[str, Any]]) -> dict[str, Any]:
+    def save(
+        self, user_id: UUID, clients: list[dict[str, Any]], *, actor: UserModel | None = None
+    ) -> dict[str, Any]:
         by_client = {a.client_id: a for a in self._assignments(user_id)}
         for item in clients:
             assignment = by_client.get(item["client_id"])
@@ -74,6 +78,12 @@ class PortfolioAccessService:
             if wanted - known:
                 raise ReplyError(
                     "portfolio_not_in_client", "A selected portfolio does not belong to this client."
+                )
+            before = {row.portfolio_id for row in assignment.portfolios}
+            if bool(assignment.portfolio_restricted) != bool(item["restricted"]) or before != wanted:
+                limit = f"{len(wanted)} portfolio(s)" if item["restricted"] else "all portfolios"
+                record_access(
+                    self.db, user_id, f"{assignment.client.name}: access set to {limit}", actor
                 )
             assignment.portfolio_restricted = item["restricted"]
             assignment.portfolios = [

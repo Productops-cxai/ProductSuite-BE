@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ForbiddenError, ValidationAppError
@@ -114,17 +114,23 @@ def assert_portfolio_scope(
     return portfolio
 
 
-def apply_portfolio_filter(q: Any, portfolio_id: int) -> Any:
-    """Match rows stamped with portfolio_id or (legacy) account.portfolio_id."""
+def chosen_portfolios(portfolio_id: int | None, portfolio_ids: list[int] | None) -> list[int]:
+    """The single and the multi-select filter together, without repeats."""
+    ids = [*(portfolio_ids or []), *([portfolio_id] if portfolio_id is not None else [])]
+    return sorted({int(i) for i in ids})
+
+
+def apply_portfolio_filter(q: Any, portfolio_ids: list[int]) -> Any:
+    """Match rows stamped with one of the portfolios or (legacy) whose account is in one."""
     return q.outerjoin(
         PayflowAccountModel,
         PayflowCommunicationModel.account_id == PayflowAccountModel.id,
     ).filter(
         or_(
-            PayflowCommunicationModel.portfolio_id == portfolio_id,
+            PayflowCommunicationModel.portfolio_id.in_(portfolio_ids),
             (
                 PayflowCommunicationModel.portfolio_id.is_(None)
-                & (PayflowAccountModel.portfolio_id == portfolio_id)
+                & (PayflowAccountModel.portfolio_id.in_(portfolio_ids))
             ),
         )
     )
@@ -152,6 +158,8 @@ class CommunicationExportService:
         *,
         client_id: int | None = None,
         portfolio_id: int | None = None,
+        portfolio_ids: list[int] | None = None,
+        sender_email: str | None = None,
         account_id: int | None = None,
         status: str | None = None,
         channel: str | None = None,
@@ -181,9 +189,15 @@ class CommunicationExportService:
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowCommunicationModel.client_id == client_id)
-        if portfolio_id is not None:
-            assert_portfolio_scope(self.db, portfolio_id=int(portfolio_id), client_id=client_id)
-            q = apply_portfolio_filter(q, int(portfolio_id))
+        chosen = chosen_portfolios(portfolio_id, portfolio_ids)
+        for chosen_id in chosen:
+            assert_portfolio_scope(self.db, portfolio_id=chosen_id, client_id=client_id)
+        if chosen:
+            q = apply_portfolio_filter(q, chosen)
+        if sender_email:
+            q = q.filter(
+                func.lower(PayflowCommunicationModel.from_email) == sender_email.strip().lower()
+            )
         if account_id is not None:
             q = q.filter(PayflowCommunicationModel.account_id == account_id)
         if status:
@@ -266,6 +280,8 @@ class CommunicationExportService:
             user,
             client_id=filters.get("client_id"),
             portfolio_id=filters.get("portfolio_id"),
+            portfolio_ids=filters.get("portfolio_ids"),
+            sender_email=filters.get("sender_email"),
             account_id=filters.get("account_id"),
             status=filters.get("status"),
             channel=filters.get("channel") or "Email",
@@ -287,11 +303,19 @@ class CommunicationExportService:
         if filters.get("client_id"):
             client = self.db.get(PayflowClientModel, int(filters["client_id"]))
             client_name = client.name if client else None
-        if filters.get("portfolio_id"):
-            portfolio = self.db.get(PayflowPortfolioModel, int(filters["portfolio_id"]))
-            portfolio_name = portfolio.name if portfolio else None
-            if client_name is None and portfolio is not None:
-                parent = self.db.get(PayflowClientModel, int(portfolio.client_id))
+        chosen = [
+            portfolio
+            for portfolio in (
+                self.db.get(PayflowPortfolioModel, i)
+                for i in chosen_portfolios(filters.get("portfolio_id"), filters.get("portfolio_ids"))
+            )
+            if portfolio is not None
+        ]
+        if chosen:
+            portfolio_name = ", ".join(p.name for p in chosen)
+            owners = {p.client_id for p in chosen}
+            if client_name is None and len(owners) == 1:
+                parent = self.db.get(PayflowClientModel, owners.pop())
                 client_name = parent.name if parent else None
 
         generated_at = datetime.now(timezone.utc)
@@ -301,6 +325,7 @@ class CommunicationExportService:
             "client_name": client_name or "All Clients",
             "portfolio_name": portfolio_name,
             "recipient_email": filters.get("recipient_email") or None,
+            "sender_email": filters.get("sender_email") or None,
             "date_from": filters.get("date_from").isoformat() if filters.get("date_from") else None,
             "date_to": filters.get("date_to").isoformat() if filters.get("date_to") else None,
             "total_emails": len(emails),

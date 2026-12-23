@@ -74,6 +74,7 @@ from app.modules.payflow.services.workflow_suggestion.prompt import (
     MAX_REGENERATE_CLIENT_EXAMPLES,
     MAX_REGENERATE_LESSONS,
     build_messages,
+    build_request,
     build_revision,
 )
 from app.modules.payflow.services.workflow_suggestion.rules import design_limits, governing_rules
@@ -243,6 +244,44 @@ class WorkflowSuggestionService:
             "portfolio_id": scope.id,
             "portfolio_name": scope.name,
             "workflows": saved,
+        }
+
+    def suggest_steps(
+        self,
+        user: UserModel,
+        client_id: int,
+        portfolio_id: int | None,
+        *,
+        prompt: str,
+        segment: dict[str, str],
+    ) -> dict[str, Any]:
+        """Steps for the user's own words, for a workflow that is not saved yet. Saves nothing.
+
+        Checked like every AI workflow. The message text comes later, with Write messages."""
+        self.strategies._assert_manage(user, client_id, portfolio_id)
+        client = load_client_context(self.db, client_id)
+        scope, _ = load_suggest_scope(self.db, client_id, portfolio_id)
+        chosen = {key: str(value).strip() for key, value in segment.items() if str(value).strip()}
+        workflow = self._suggest_batch(
+            client,
+            scope.name,
+            [
+                {
+                    "segment_id": "A",
+                    "label": " · ".join(chosen.values()) or "All accounts",
+                    "stats": {},
+                    "segment": chosen,
+                }
+            ],
+            design_limits(client, load_rules(self.db, client_id)),
+            build_request("A", prompt),
+        )["A"]
+        return {
+            "name": workflow["name"],
+            "summary": workflow.get("summary"),
+            "entry_node_id": workflow["entry_node_id"],
+            "steps": workflow["steps"],
+            "reasoning": _reasoning_context(workflow),
         }
 
     def regenerate_workflow(self, user: UserModel, strategy_id: int, remarks: str) -> dict[str, Any]:

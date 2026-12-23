@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ForbiddenError, NotFoundError, ValidationAppError
@@ -1419,6 +1419,7 @@ class PayflowReviewService:
         user: UserModel,
         *,
         client_id: int | None = None,
+        portfolio_ids: list[int] | None = None,
         account_id: int | None = None,
         status: str | None = None,
         priority: str | None = None,
@@ -1462,6 +1463,14 @@ class PayflowReviewService:
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowHumanReviewModel.client_id == client_id)
+        if portfolio_ids:
+            q = q.filter(
+                PayflowHumanReviewModel.account_id.in_(
+                    select(PayflowAccountModel.id).where(
+                        PayflowAccountModel.portfolio_id.in_(portfolio_ids)
+                    )
+                )
+            )
         if account_id is not None:
             # One case's reviews (case detail page). Client visibility above still applies,
             # so another client's case simply returns nothing.

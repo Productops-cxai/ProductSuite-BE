@@ -4,6 +4,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ValidationAppError
@@ -18,9 +19,11 @@ from app.infrastructure.database.models import (
     PayflowPaymentAttemptModel,
     PayflowPaymentPlanModel,
     PayflowPaymentTransactionModel,
+    PayflowPortfolioModel,
     UserModel,
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
+from app.modules.payflow.services.daily_counts_service import DailyCountsService
 from app.modules.payflow.services.integration_service import PayflowIntegrationService
 from app.shared.enums import (
     PayflowClientStatus,
@@ -136,6 +139,45 @@ def _range_bounds(
     return start, end
 
 
+def _previous_bounds(
+    date_range: str | None, start: datetime | None, end: datetime | None
+) -> tuple[datetime, datetime] | None:
+    """The period just before [start, end), or None when there is none (lifetime, no start).
+
+    A period still running is compared with the same part of the one before: today until
+    14:00 with yesterday until 14:00, not with the whole of yesterday.
+    """
+    now = datetime.now(timezone.utc)
+    if start is None or start >= now:
+        return None
+    key = (date_range or "").strip().lower()
+    if key in ("this_month", "qtd"):
+        month = start.month - (1 if key == "this_month" else 3)
+        previous = start.replace(
+            year=start.year if month > 0 else start.year - 1, month=month if month > 0 else month + 12
+        )
+    elif key == "today":
+        previous = start - timedelta(days=1)
+    else:
+        previous = start - ((end or now) - start)
+    elapsed = min(end or now, now) - start
+    return previous, min(start, previous + elapsed)
+
+
+def _trend(current: float, previous: float | None) -> dict[str, Any] | None:
+    """The change since ``previous``; None when there is nothing to take a percentage of."""
+    if not previous or previous < 0:
+        return None
+    change = round((current - previous) / previous * 100, 1)
+    direction = "up" if change > 0 else "down" if change < 0 else "flat"
+    return {
+        "direction": direction,
+        "percent": abs(change),
+        "previous": round(previous, 2),
+        "text": f"{abs(change):,.1f}% vs previous period" if change else "No change vs previous period",
+    }
+
+
 def _aware(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
@@ -186,6 +228,7 @@ class PayflowDashboardService:
         *,
         date_range: str = "today",
         client_id: int | None = None,
+        portfolio_ids: list[int] | None = None,
         channel: str | None = None,
         workflow: str | None = None,
         date_from: date | None = None,
@@ -255,6 +298,31 @@ class PayflowDashboardService:
             accounts_q = accounts_q.filter(PayflowAccountModel.client_id == client_id)
             reviews_q = reviews_q.filter(PayflowHumanReviewModel.client_id == client_id)
             comms_q = comms_q.filter(PayflowCommunicationModel.client_id == client_id)
+
+        # The portfolios to choose from: those of the chosen client, or of every client in view.
+        P = PayflowPortfolioModel
+        portfolios_q = self.db.query(P).filter(
+            P.client_id.in_([client_id] if client_id is not None else [c.id for c in catalog_clients]),
+            scope.clause(P.client_id, P.id),
+        )
+        catalog_portfolios = portfolios_q.order_by(P.name.asc(), P.id.asc()).all()
+        in_portfolios = None  # the accounts of the chosen portfolios
+        if portfolio_ids:
+            in_portfolios = select(PayflowAccountModel.id).where(
+                PayflowAccountModel.portfolio_id.in_(portfolio_ids)
+            )
+            clients_q = clients_q.filter(
+                PayflowClientModel.id.in_(select(P.client_id).where(P.id.in_(portfolio_ids)))
+            )
+            accounts_q = accounts_q.filter(PayflowAccountModel.portfolio_id.in_(portfolio_ids))
+            reviews_q = reviews_q.filter(PayflowHumanReviewModel.account_id.in_(in_portfolios))
+            comms_q = comms_q.filter(
+                or_(
+                    PayflowCommunicationModel.portfolio_id.in_(portfolio_ids),
+                    PayflowCommunicationModel.portfolio_id.is_(None)
+                    & PayflowCommunicationModel.account_id.in_(in_portfolios),
+                )
+            )
 
         clients = clients_q.order_by(PayflowClientModel.name.asc()).all()
         accounts = accounts_q.all()
@@ -326,6 +394,10 @@ class PayflowDashboardService:
                 open_exceptions_q = open_exceptions_q.filter(
                     PayflowOperationalExceptionModel.id == -1
                 )
+        if in_portfolios is not None:
+            open_exceptions_q = open_exceptions_q.filter(
+                PayflowOperationalExceptionModel.account_id.in_(in_portfolios)
+            )
         open_exceptions_count = open_exceptions_q.count()
 
         # ---- Payment ledger / attempts / plans (backend-confirmed wire-up) ----
@@ -347,7 +419,7 @@ class PayflowDashboardService:
             attempts_q = attempts_q.filter(PayflowPaymentAttemptModel.account_id.in_(account_ids))
             txns_q = txns_q.filter(PayflowPaymentTransactionModel.account_id.in_(account_ids))
             plans_q = plans_q.filter(PayflowPaymentPlanModel.account_id.in_(account_ids))
-        elif client_ids_scope:
+        elif client_ids_scope and in_portfolios is None:
             attempts_q = attempts_q.filter(PayflowPaymentAttemptModel.client_id.in_(client_ids_scope))
             txns_q = txns_q.filter(PayflowPaymentTransactionModel.client_id.in_(client_ids_scope))
             plans_q = plans_q.filter(PayflowPaymentPlanModel.client_id.in_(client_ids_scope))
@@ -356,6 +428,9 @@ class PayflowDashboardService:
             txns_q = txns_q.filter(PayflowPaymentTransactionModel.id == -1)
             plans_q = plans_q.filter(PayflowPaymentPlanModel.id == -1)
 
+        recovered_before = self._recovered_between(
+            txns_q, _previous_bounds(date_range, range_start, range_end)
+        )
         if range_start is not None:
             attempts_q = attempts_q.filter(PayflowPaymentAttemptModel.created_at >= range_start)
             txns_q = txns_q.filter(
@@ -445,6 +520,10 @@ class PayflowDashboardService:
             else max(paid_in_full, paid_in_full_txns, len(succeeded_payments))
         )
 
+        accounts_before, active_before = self._counts_before(
+            user, clients, client_id, portfolio_ids, scope, range_start, range_end
+        )
+
         kpis = [
             {
                 "id": "active_clients",
@@ -461,6 +540,7 @@ class PayflowDashboardService:
                 "value": len(accounts),
                 "display": f"{len(accounts):,}",
                 "hint": f"{len(active_cases):,} active cases",
+                "trend": _trend(len(accounts), accounts_before),
                 "tone": "neutral",
                 "href": "/payflow/cases",
             },
@@ -470,6 +550,7 @@ class PayflowDashboardService:
                 "value": len(active_cases),
                 "display": f"{len(active_cases):,}",
                 "hint": f"{sum(1 for a in accounts if a.human_review)} flagged for review",
+                "trend": _trend(len(active_cases), active_before),
                 "tone": "neutral",
                 "href": "/payflow/cases?status=Active",
             },
@@ -487,6 +568,7 @@ class PayflowDashboardService:
                         else ""
                     )
                 ),
+                "trend": _trend(recovered_period, recovered_before),
                 "tone": "primary",
                 "href": "/payflow/cases?status=Resolved",
             },
@@ -592,6 +674,7 @@ class PayflowDashboardService:
             "filters": {
                 "date_range": date_range,
                 "client_id": client_id,
+                "portfolio_ids": portfolio_ids or [],
                 "channel": channel,
                 "workflow": workflow,
                 "date_from": date_from.isoformat() if date_from else None,
@@ -600,6 +683,9 @@ class PayflowDashboardService:
             "clients": [
                 {"id": c.id, "name": c.name, "code": c.code, "status": c.status}
                 for c in catalog_clients
+            ],
+            "portfolios": [
+                {"id": p.id, "name": p.name, "client_id": p.client_id} for p in catalog_portfolios
             ],
             "channels": catalog_channels,
             "workflows": catalog_workflows,
@@ -611,6 +697,54 @@ class PayflowDashboardService:
             "clients_attention": clients_attention,
             "activity": activity,
         }
+
+    @staticmethod
+    def _recovered_between(txns_q: Any, bounds: tuple[datetime, datetime] | None) -> float | None:
+        """Confirmed payments of these transactions inside ``bounds``."""
+        if bounds is None:
+            return None
+        T = PayflowPaymentTransactionModel
+        paid_at = func.coalesce(T.completed_at, T.created_at)
+        total = (
+            txns_q.filter(
+                T.direction == PayflowPaymentTxnDirection.PAYMENT.value,
+                T.status == PayflowPaymentTxnStatus.SUCCEEDED.value,
+                paid_at >= bounds[0],
+                paid_at < bounds[1],
+            )
+            .with_entities(func.sum(T.amount))
+            .scalar()
+        )
+        return float(total or 0)
+
+    def _counts_before(
+        self,
+        user: UserModel,
+        clients: list[PayflowClientModel],
+        client_id: int | None,
+        portfolio_ids: list[int] | None,
+        scope: Any,
+        start: datetime | None,
+        end: datetime | None,
+    ) -> tuple[int | None, int | None]:
+        """Accounts and active cases when the selected period began, for the same clients the cards
+        count. The cards show the count now, so a period that is already over has no trend."""
+        now = datetime.now(timezone.utc)
+        if start is None or start > now or (end is not None and end <= now):
+            return None, None
+        if not self.access.is_operations_admin(user):
+            client_ids: list[int] | None = [
+                c.id
+                for c in clients
+                if self.access.can(user, "view_customer_accounts", c.id)
+                or self.access.can(user, "view_collection_cases", c.id)
+            ]
+        else:
+            client_ids = None if client_id is None else [client_id]
+        before = DailyCountsService(self.db).on_day(
+            start.date(), client_ids=client_ids, scope=scope, portfolio_ids=portfolio_ids
+        )
+        return before or (None, None)
 
     def _build_funnel_breakdown(
         self,
@@ -796,8 +930,9 @@ class PayflowDashboardService:
         role = (self.access.build_context(user).get("role") or {}).get("name") or "PayFlow"
         return {
             "description": f"{role} view · 0 accounts in scope",
-            "filters": {"date_range": "today", "client_id": None, "channel": None, "workflow": None},
+            "filters": {"date_range": "today", "client_id": None, "portfolio_ids": [], "channel": None, "workflow": None},
             "clients": [],
+            "portfolios": [],
             "channels": [
                 c.value for c in PayflowCommChannel if c != PayflowCommChannel.WHATSAPP
             ],

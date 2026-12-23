@@ -29,6 +29,7 @@ from app.core.exceptions import (
 )
 from app.infrastructure.database.models import (
     PayflowAccountModel,
+    PayflowClientComplianceRuleModel,
     PayflowClientModel,
     PayflowComplianceAuditModel,
     PayflowComplianceHolidayModel,
@@ -637,9 +638,50 @@ class ComplianceRuleService:
         return {
             "rules": [serialize_rule(r) for r in rows],
             "total": total,
+            "summary": self._summary(visible),
             "limit": max(1, min(int(limit), 200)),
             "offset": max(0, int(offset)),
         }
+
+    def _summary(self, visible: list[int] | None) -> dict[str, int]:
+        """The cards above the list: every rule the user may see, whatever the filters."""
+        R = PayflowComplianceRuleModel
+        rules = self.db.query(R).filter(R.status != catalog.STATUS_ARCHIVED)
+        if visible is not None:
+            rules = rules.filter(or_(R.client_id.is_(None), R.client_id.in_(visible or [-1])))
+        found = rules.with_entities(R.status, R.country, R.state).all()
+        return {
+            "total": len(found),
+            "active": sum(1 for r in found if r.status == catalog.STATUS_ACTIVE),
+            "regions_covered": len({(r.country, r.state) for r in found}),
+            "requiring_review": sum(
+                1 for r in found if r.status in (catalog.STATUS_PENDING, catalog.STATUS_DRAFT)
+            ),
+            "clients_affected": self._clients_affected(visible),
+        }
+
+    def _clients_affected(self, visible: list[int] | None) -> int:
+        """Clients with an Active rule for their country that is not switched off for them. A rule
+        applies without a saved association, so only the "off" ones are looked up."""
+        R, Link = PayflowComplianceRuleModel, PayflowClientComplianceRuleModel
+        active = self.db.query(R.id, R.country, R.client_id).filter(R.status == catalog.STATUS_ACTIVE).all()
+        off = {
+            (link.client_id, link.rule_id)
+            for link in self.db.query(Link.client_id, Link.rule_id).filter(Link.enabled.is_(False))
+        }
+        clients = self.db.query(PayflowClientModel.id, PayflowClientModel.country)
+        if visible is not None:
+            clients = clients.filter(PayflowClientModel.id.in_(visible or [-1]))
+        count = 0
+        for client_id, country in clients:
+            found = catalog.find_country(country)
+            count += bool(found) and any(
+                r.country == found["name"]
+                and r.client_id in (None, client_id)
+                and (client_id, r.id) not in off
+                for r in active
+            )
+        return count
 
     def get_rule(self, user: UserModel, rule_id: int) -> dict[str, Any]:
         self._assert_view(user)

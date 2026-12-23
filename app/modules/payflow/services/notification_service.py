@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -32,6 +32,7 @@ _CLIENT_LEVEL_TYPES = (
     PayflowNotificationType.INTEGRATION_CONNECTION_FAILED.value,
     PayflowNotificationType.SUPERVISOR_ASSIGNMENT.value,
     PayflowNotificationType.CLIENT_ACTIVATED.value,
+    PayflowNotificationType.INVITATION_REQUESTED.value,
 )
 
 
@@ -322,6 +323,33 @@ class PayflowNotificationService:
             entity_id=f"{client_id}:{user.id}",
             send_mail=send_mail,
             email_type="supervisor_assignment",
+        )
+
+    def notify_invitation_requested(self, user: UserModel) -> None:
+        """At most once a day per person: the button is public."""
+        N, kind = PayflowNotificationModel, PayflowNotificationType.INVITATION_REQUESTED.value
+        recent = (
+            self.db.query(N.id)
+            .filter(
+                N.notification_type == kind,
+                N.entity_id == str(user.id),
+                N.created_at >= datetime.now(timezone.utc) - timedelta(days=1),
+            )
+            .first()
+        )
+        if recent:
+            return
+        self.notify(
+            users=[
+                u for u in self.recipients_ops_admins() if u.organization_id == user.organization_id
+            ],
+            notification_type=kind,
+            title=f"New invitation requested · {user.full_name}",
+            body=f"The activation link for {user.email} has expired. Resend the invitation from Users.",
+            link=f"/payflow/users/{user.id}",
+            entity_type="user",
+            entity_id=str(user.id),
+            dedupe=False,
         )
 
     def notify_client_activated(

@@ -8,7 +8,11 @@ from fastapi.responses import Response
 from app.core.config import settings
 from app.core.deps import DbSession
 from app.core.exceptions import AppError, ForbiddenError, NotFoundError
-from app.infrastructure.database.models import PayflowUserClientAssignmentModel, UserModel
+from app.infrastructure.database.models import (
+    PayflowClientModel,
+    PayflowUserClientAssignmentModel,
+    UserModel,
+)
 from app.modules.payflow.deps import (
     PayflowAccessContext,
     PayflowApproveHumanReviews,
@@ -101,6 +105,8 @@ from app.modules.payflow.schemas import (
     PayflowImportPreviewResponse,
     PayflowImportRunItem,
     PortfolioSegmentsResponse,
+    SuggestStepsRequest,
+    SuggestStepsResponse,
     SuggestWorkflowsRequest,
     SuggestWorkflowsResponse,
     RegenerateWorkflowRequest,
@@ -121,6 +127,7 @@ from app.modules.platform.schemas import DeletionLogResponse
 from app.modules.payflow.source_system import require_crm_lane
 from app.modules.payflow.service import PayflowUserService
 from app.modules.payflow.services.access_context_service import AccessContextService
+from app.modules.payflow.services.access_history_service import record_access
 from app.modules.payflow.services.account_service import PayflowAccountService
 from app.modules.payflow.services.client_service import PayflowClientService
 from app.modules.payflow.services.communication_service import PayflowCommunicationService
@@ -559,6 +566,8 @@ def _assign_creator_to_client(db, user: UserModel, client_id: int) -> None:
     )
     if not already:
         db.add(PayflowUserClientAssignmentModel(membership_id=membership.id, client_id=client_id))
+        client = db.get(PayflowClientModel, client_id)
+        record_access(db, user.id, f"{client.name} assigned", user)
         db.commit()
 
 
@@ -631,6 +640,25 @@ def activate_client(
         detail, job_ids = PayflowClientService(db).activate_client(client_id, user=admin)
         schedule_ai_suggest_jobs(background_tasks, job_ids)
         return detail
+    except AppError as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post("/clients/{client_id}/pause")
+def pause_client(client_id: int, user: PayflowEditClient, db: DbSession):
+    """Stop workflow and manual messages to this client's customers, until it is resumed."""
+    _assert_client_permission(db, user, client_id, "edit_client")
+    try:
+        return PayflowClientService(db).set_paused(client_id, True)
+    except AppError as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post("/clients/{client_id}/resume")
+def resume_client(client_id: int, user: PayflowEditClient, db: DbSession):
+    _assert_client_permission(db, user, client_id, "edit_client")
+    try:
+        return PayflowClientService(db).set_paused(client_id, False)
     except AppError as exc:
         raise _map_error(exc) from exc
 
@@ -741,6 +769,7 @@ def get_dashboard(
         description="today (default) | yesterday | 7d | 30d | this_month | qtd | all | custom",
     ),
     client_id: int | None = Query(default=None),
+    portfolio_ids: list[int] = Query(default_factory=list, description="Several portfolios: repeat it"),
     channel: str | None = Query(default=None),
     workflow: str | None = Query(default=None),
     date_from: date | None = Query(default=None, description="custom range start (YYYY-MM-DD)"),
@@ -751,6 +780,7 @@ def get_dashboard(
             user,
             date_range=date_range,
             client_id=client_id,
+            portfolio_ids=portfolio_ids,
             channel=channel,
             workflow=workflow,
             date_from=date_from,
@@ -771,6 +801,7 @@ def list_accounts(
     db: DbSession,
     client_id: int | None = Query(default=None),
     portfolio_id: int | None = Query(default=None),
+    portfolio_ids: list[int] = Query(default_factory=list, description="Several portfolios: repeat it"),
     status_filter: str | None = Query(default=None, alias="status"),
     workflow: str | None = Query(default=None),
     human_review: str | None = Query(default=None),
@@ -783,6 +814,7 @@ def list_accounts(
             user,
             client_id=client_id,
             portfolio_id=portfolio_id,
+            portfolio_ids=portfolio_ids,
             status=status_filter,
             workflow=workflow,
             human_review=human_review,
@@ -1162,6 +1194,7 @@ def list_reviews(
     user: RequirePayflowProduct,
     db: DbSession,
     client_id: int | None = Query(default=None),
+    portfolio_ids: list[int] = Query(default_factory=list, description="Several portfolios: repeat it"),
     account_id: int | None = Query(default=None, description="Only this case's reviews"),
     status_filter: str | None = Query(default=None, alias="status"),
     priority: str | None = Query(default=None),
@@ -1179,6 +1212,7 @@ def list_reviews(
         return PayflowReviewService(db).list_reviews(
             user,
             client_id=client_id,
+            portfolio_ids=portfolio_ids,
             account_id=account_id,
             status=status_filter,
             priority=priority,
@@ -1689,6 +1723,21 @@ def suggest_workflows(
         raise _map_error(exc) from exc
 
 
+@router.post("/workflows/suggest-steps", response_model=SuggestStepsResponse)
+def suggest_workflow_steps(payload: SuggestStepsRequest, user: PayflowManageWorkflows, db: DbSession):
+    """Steps for a workflow the user is still writing. Nothing is saved."""
+    try:
+        return WorkflowSuggestionService(db).suggest_steps(
+            user,
+            payload.client_id,
+            payload.portfolio_id,
+            prompt=payload.prompt,
+            segment=payload.segment.model_dump(exclude_none=True) if payload.segment else {},
+        )
+    except AppError as exc:
+        raise _map_error(exc) from exc
+
+
 @router.post("/workflows/{strategy_id}/regenerate", response_model=PayflowStrategyItem)
 def regenerate_workflow(
     strategy_id: int,
@@ -1730,6 +1779,8 @@ def list_comms(
     db: DbSession,
     client_id: int | None = Query(default=None),
     portfolio_id: int | None = Query(default=None),
+    portfolio_ids: list[int] = Query(default_factory=list, description="Several portfolios: repeat it"),
+    sender_email: str | None = Query(default=None),
     account_id: int | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     channel: str | None = Query(default=None),
@@ -1747,6 +1798,8 @@ def list_comms(
             user,
             client_id=client_id,
             portfolio_id=portfolio_id,
+            portfolio_ids=portfolio_ids,
+            sender_email=sender_email,
             account_id=account_id,
             status=status_filter,
             channel=channel,
@@ -1769,6 +1822,8 @@ def export_comms(
     db: DbSession,
     client_id: int | None = Query(default=None),
     portfolio_id: int | None = Query(default=None),
+    portfolio_ids: list[int] = Query(default_factory=list, description="Several portfolios: repeat it"),
+    sender_email: str | None = Query(default=None),
     account_id: int | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     channel: str | None = Query(default=None),
@@ -1790,6 +1845,8 @@ def export_comms(
         filters = {
             "client_id": client_id,
             "portfolio_id": portfolio_id,
+            "portfolio_ids": portfolio_ids,
+            "sender_email": sender_email,
             "account_id": account_id,
             "status": status_filter,
             "channel": channel,
@@ -2786,9 +2843,9 @@ def update_user(
 
 
 @router.post("/users/{user_id}/resend-invitation", response_model=MessageResponse)
-def resend_invitation(user_id: UUID, _: PayflowManageUsers, db: DbSession):
+def resend_invitation(user_id: UUID, admin: PayflowManageUsers, db: DbSession):
     try:
-        result = PayflowUserService(db).resend_invitation(user_id)
+        result = PayflowUserService(db).resend_invitation(user_id, actor=admin)
         # The link is a one-time login for the invited person. It goes to their
         # inbox; handing it to the requester would let them take the account over.
         if (settings.APP_ENV or "").strip().lower() == "production":

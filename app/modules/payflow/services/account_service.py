@@ -10,6 +10,7 @@ from app.infrastructure.database.models import (
     UserModel,
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
+from app.modules.payflow.services.communication_export_service import chosen_portfolios
 from app.shared.enums import PayflowCollectionStatus
 
 COLLECTION_WORKFLOWS = [
@@ -138,6 +139,7 @@ class PayflowAccountService:
         *,
         client_id: int | None = None,
         portfolio_id: int | None = None,
+        portfolio_ids: list[int] | None = None,
         status: str | None = None,
         workflow: str | None = None,
         human_review: str | None = None,
@@ -174,8 +176,9 @@ class PayflowAccountService:
         if client_id is not None:
             self._assert_account_permission(user, client_id)
             q = q.filter(PayflowAccountModel.client_id == client_id)
-        if portfolio_id is not None:
-            q = q.filter(PayflowAccountModel.portfolio_id == portfolio_id)
+        chosen = chosen_portfolios(portfolio_id, portfolio_ids)
+        if chosen:
+            q = q.filter(PayflowAccountModel.portfolio_id.in_(chosen))
         # Intake strip scope: access + client/portfolio, before status/search filters.
         intake_scope_q = q
         if status:
@@ -215,7 +218,7 @@ class PayflowAccountService:
         from app.modules.payflow.services.import_service import PayflowImportService
 
         importer = PayflowImportService(self.db)
-        if allowed is None and client_id is None and portfolio_id is None:
+        if allowed is None and client_id is None and not chosen:
             # Operations admin, all clients: the latest file overall.
             intake = importer.latest_account_intake()
         else:

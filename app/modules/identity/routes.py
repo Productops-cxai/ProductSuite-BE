@@ -180,6 +180,13 @@ def activation_preview(token: str, db: DbSession):
         raise _map_error(exc) from exc
 
 
+@router.post("/activation/{token}/request-invitation", response_model=MessageResponse)
+def request_new_invitation(token: str, db: DbSession):
+    """Public: the "Request New Invitation" button on an expired activation link."""
+    IdentityService(db).request_new_invitation(token)
+    return {"message": "A new invitation has been requested. Your Operations Admin will be notified."}
+
+
 @router.get("/password-reset/{token}", response_model=ActivationPreviewResponse)
 def password_reset_preview(token: str, db: DbSession):
     try:

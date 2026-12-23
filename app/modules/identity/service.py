@@ -110,6 +110,7 @@ def issue_tokens(
     replace_existing: bool = False,
 ) -> Tuple[str, str]:
     now = datetime.now(timezone.utc)
+    user.last_active_at = now
     if replace_existing:
         _revoke_user_sessions(db, user.id, reason="replaced")
 
@@ -544,6 +545,28 @@ class IdentityService:
         ):
             other.used_at = now
 
+    def _activation_owner(self, token: str) -> UserModel | None:
+        """Whose activation link this is, also when it expired or was used."""
+        return (
+            self.db.query(UserModel)
+            .join(AuthTokenModel, AuthTokenModel.user_id == UserModel.id)
+            .filter(
+                AuthTokenModel.token_hash == _hash_token(token),
+                AuthTokenModel.token_type == AuthTokenType.ACTIVATION.value,
+            )
+            .first()
+        )
+
+    def request_new_invitation(self, token: str) -> None:
+        """Tell the Operations Admins that this person needs a new link. Never sends one itself,
+        and says nothing about whether the link was real."""
+        from app.modules.payflow.services.notification_service import PayflowNotificationService
+
+        user = self._activation_owner(token)
+        if user is None or user.status != UserStatus.INVITED.value:
+            return
+        PayflowNotificationService(self.db).notify_invitation_requested(user)
+
     def preview_activation(self, token: str) -> dict:
         row = self._get_valid_auth_token(token, AuthTokenType.ACTIVATION)
         user = self.db.query(UserModel).filter(UserModel.id == row.user_id).first()
@@ -587,6 +610,9 @@ class IdentityService:
 
         user.password_hash = hash_password(new_password)
         user.status = UserStatus.ACTIVE.value
+        from app.modules.payflow.services.access_history_service import record_access
+
+        record_access(self.db, user.id, "Account activated", user)
         self._consume_auth_token(row)
         self.db.commit()
 

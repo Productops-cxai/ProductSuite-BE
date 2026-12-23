@@ -306,11 +306,19 @@ class PayflowUserListItem(BaseModel):
     permission_profile: str
     role_permission_names: List[str] = Field(default_factory=list)
     role_permission_codes: List[str] = Field(default_factory=list)
-    last_active: Optional[str] = None
+    last_active: Optional[str] = None  # Today | Yesterday | N days ago | Never
+    last_active_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
 
 
+class PayflowAccessHistoryItem(BaseModel):
+    at: datetime
+    event: str
+    by: str
+
+
 class PayflowUserDetailResponse(PayflowUserListItem):
+    access_history: List[PayflowAccessHistoryItem] = Field(default_factory=list)
     organization_id: int
     organization_name: Optional[str] = None
     activation_link: Optional[str] = None
@@ -1267,6 +1275,7 @@ class PayflowCommunicationsListResponse(BaseModel):
     channels: List[str] = Field(default_factory=list)
     purposes: List[str] = Field(default_factory=list)
     workflows: List[str] = Field(default_factory=list)
+    senders: List[str] = Field(default_factory=list)
     drop_off_segments: List[str] = Field(default_factory=list)
     total: int = 0
     limit: int = 100
@@ -1616,6 +1625,13 @@ class PayflowNotificationsListResponse(BaseModel):
     server_time: Optional[datetime] = None
 
 
+class DashboardKpiTrend(BaseModel):
+    direction: str  # up | down | flat
+    percent: float  # size of the change, never negative
+    previous: float | int  # the value it is compared with
+    text: str  # "3.1% vs previous period"
+
+
 class DashboardKpiItem(BaseModel):
     id: str
     label: str
@@ -1624,6 +1640,8 @@ class DashboardKpiItem(BaseModel):
     hint: Optional[str] = None
     tone: str = "neutral"
     href: Optional[str] = None
+    # None: nothing to compare with (lifetime range, no earlier data).
+    trend: Optional[DashboardKpiTrend] = None
 
 
 class DashboardAttentionItem(BaseModel):
@@ -1698,10 +1716,17 @@ class DashboardClientOption(BaseModel):
     status: str
 
 
+class DashboardPortfolioOption(BaseModel):
+    id: int
+    name: str
+    client_id: int
+
+
 class PayflowDashboardResponse(BaseModel):
     description: str
     filters: dict = Field(default_factory=dict)
     clients: List[DashboardClientOption] = Field(default_factory=list)
+    portfolios: List[DashboardPortfolioOption] = Field(default_factory=list)
     channels: List[str] = Field(default_factory=list)
     workflows: List[str] = Field(default_factory=list)
     kpis: List[DashboardKpiItem] = Field(default_factory=list)
@@ -1842,6 +1867,31 @@ class SuggestWorkflowsRequest(BaseModel):
     client_id: int
     # Null / omitted = client-level suggest for parent accounts (no sub-client).
     portfolio_id: Optional[int] = None
+
+
+class SuggestStepsRequest(BaseModel):
+    """The "Ask PayFlow AI" box of a workflow that is not saved yet."""
+
+    client_id: int
+    portfolio_id: Optional[int] = None
+    prompt: str = Field(min_length=3, max_length=800, description="The outcome the user wants")
+    segment: Optional[StrategySegment] = None
+
+    @field_validator("prompt")
+    @classmethod
+    def prompt_required(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("Describe the outcome you want")
+        return cleaned
+
+
+class SuggestStepsResponse(BaseModel):
+    name: str
+    summary: Optional[str] = None
+    entry_node_id: str
+    steps: List[StrategyStepItem]
+    reasoning: List[StrategyContextItem] = Field(default_factory=list)
 
 
 class SuggestWorkflowsResponse(BaseModel):
@@ -2189,6 +2239,18 @@ class PayflowEmailProviderStatusResponse(BaseModel):
     ok: Optional[bool] = None
     error: Optional[str] = None
     deleted: Optional[bool] = None
+
+
+class PayflowSenderHistoryItem(BaseModel):
+    at: datetime
+    user: str
+    action: str
+    previous: Optional[str] = None
+    next: Optional[str] = None
+
+
+class PayflowSenderHistoryResponse(BaseModel):
+    items: List[PayflowSenderHistoryItem] = Field(default_factory=list)
 
 
 class PayflowSenderIdentityCreateRequest(BaseModel):

@@ -85,11 +85,11 @@ def get_portfolio_access(user_id: UUID, _: PayflowOpsAdmin, db: DbSession):
 
 @router.post("/users/{user_id}/portfolio-access", response_model=PortfolioAccessResponse)
 def save_portfolio_access(
-    user_id: UUID, payload: PortfolioAccessRequest, _: PayflowOpsAdmin, db: DbSession
+    user_id: UUID, payload: PortfolioAccessRequest, admin: PayflowOpsAdmin, db: DbSession
 ):
     try:
         return PortfolioAccessService(db).save(
-            user_id, [c.model_dump() for c in payload.clients]
+            user_id, [c.model_dump() for c in payload.clients], actor=admin
         )
     except AppError as exc:
         raise map_reply_error(exc) from exc

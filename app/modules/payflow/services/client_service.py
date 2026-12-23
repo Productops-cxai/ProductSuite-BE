@@ -15,6 +15,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
+from app.modules.payflow.services.access_history_service import record_access
 from app.modules.payflow.services.import_progress import tick_progress
 from app.modules.payflow.services.replies.cleanup import (
     purge_account_replies,
@@ -31,6 +32,7 @@ from app.infrastructure.database.models import (
     PayflowImportErrorModel,
     PayflowImportRunModel,
     PayflowNotificationModel,
+    PayflowSenderAuditModel,
     PayflowPortfolioModel,
     PayflowRoleModel,
     PayflowRolePermissionModel,
@@ -115,7 +117,10 @@ _MAPPING_FROM_LABEL.update({k: k for k in _MAPPING_LABELS})
 _STATUS_LABELS = {
     PayflowClientStatus.DRAFT.value: "Draft",
     PayflowClientStatus.ACTIVE.value: "Active",
+    PayflowClientStatus.PAUSED.value: "Paused",
 }
+# Only for ?status=onboarding: a Draft client with a supervisor. Everywhere else it is a Draft.
+ONBOARDING = "onboarding"
 
 _ADDED_THROUGH_LABELS = {
     PayflowClientAddedThrough.ADD_CLIENT.value: "Created",
@@ -462,7 +467,11 @@ class PayflowClientService:
                 | (PayflowClientModel.category.ilike(term))
             )
         if status:
-            q = q.filter(PayflowClientModel.status == status.strip().lower())
+            wanted = status.strip().lower()
+            if wanted == ONBOARDING:
+                q = q.filter(PayflowClientModel.status == PayflowClientStatus.DRAFT.value)
+            else:
+                q = q.filter(PayflowClientModel.status == wanted)
         if client_type:
             q = q.filter(
                 PayflowClientModel.client_type == _parse_client_type(client_type)
@@ -485,6 +494,8 @@ class PayflowClientService:
             )
 
         rows = q.order_by(PayflowClientModel.name).all()
+        if status and wanted == ONBOARDING:
+            rows = [c for c in rows if self._has_supervisor(c)]
         return {"clients": [self._list_item(c) for c in rows]}
 
     def get_client(self, client_id: int) -> dict:
@@ -829,7 +840,9 @@ class PayflowClientService:
 
         newly_assigned = []
         if "supervisor_user_ids" in payload and payload["supervisor_user_ids"] is not None:
-            newly_assigned = self._sync_supervisors(client, payload["supervisor_user_ids"])
+            newly_assigned = self._sync_supervisors(
+                client, payload["supervisor_user_ids"], actor=actor
+            )
 
         client.updated_at = _utcnow()
         self.db.flush()
@@ -950,6 +963,8 @@ class PayflowClientService:
 
     def activate_client(self, client_id: int, user: UserModel | None = None) -> tuple[dict, list[int]]:
         client = self._get_or_404(client_id)
+        if client.status == PayflowClientStatus.PAUSED.value:
+            raise ValidationAppError("This client is paused. Resume it instead.")
         try:
             from app.modules.payflow.services.sender_identity_service import (
                 PayflowSenderIdentityService,
@@ -990,6 +1005,13 @@ class PayflowClientService:
         if job_ids:
             self.db.commit()
         return self._detail(client), job_ids
+
+    def set_paused(self, client_id: int, paused: bool) -> dict:
+        from app.modules.payflow.services.client_pause_service import ClientPauseService
+
+        service = ClientPauseService(self.db)
+        (service.pause if paused else service.resume)(client_id)
+        return self._detail(self._get_or_404(client_id))
 
     # ------------------------------------------------------------------
     # Portfolios
@@ -1354,6 +1376,10 @@ class PayflowClientService:
                     "label": str(assignment.membership_id),
                 }
             )
+            if assignment.membership:
+                record_access(
+                    self.db, assignment.membership.user_id, f"Removed from {client.name}", actor
+                )
             self.db.delete(assignment)
 
         # Must go before portfolios — FK payflow_ai_suggest_jobs_portfolio_id_fkey
@@ -1388,6 +1414,9 @@ class PayflowClientService:
             # leftover account-scoped rows then the account itself.
             related.extend(self._purge_account(account))
         purge_client_replies(self.db, client_id)
+        self.db.query(PayflowSenderAuditModel).filter(
+            PayflowSenderAuditModel.client_id == client_id
+        ).delete(synchronize_session=False)
 
         strategies = (
             self.db.query(PayflowStrategyModel)
@@ -3231,7 +3260,9 @@ class PayflowClientService:
                 else:
                     row.status = PayflowMappingStatus.MAPPED.value
 
-    def _sync_supervisors(self, client: PayflowClientModel, user_ids: list) -> list:
+    def _sync_supervisors(
+        self, client: PayflowClientModel, user_ids: list, *, actor: UserModel | None = None
+    ) -> list:
         try:
             wanted = {UUID(str(u)) for u in user_ids}
         except Exception as exc:
@@ -3259,6 +3290,7 @@ class PayflowClientService:
             role = assignment.membership.role if assignment.membership else None
             scope = role.scope if role else None
             if uid not in wanted and scope == PayflowRoleScope.CLIENT_SCOPED.value:
+                record_access(self.db, uid, f"Removed from {client.name}", actor)
                 self.db.delete(assignment)
 
         # Add missing — any client-scoped role (Supervisor or custom).
@@ -3285,6 +3317,7 @@ class PayflowClientService:
                 client_id=client.id,
             )
             self.db.add(assignment)
+            record_access(self.db, uid, f"{client.name} assigned", actor)
             self.db.flush()
             # Permissions come live from the role — no per-assignment snapshot.
             newly_assigned.append(user)
@@ -3415,7 +3448,10 @@ class PayflowClientService:
         branding_ok = len(self._branding_issues(client)) == 0
         ai_ok = bool(client.ai_mode)
         supervisors_ok = self._has_supervisor(client)
-        activation_ok = client.status == PayflowClientStatus.ACTIVE.value
+        activation_ok = client.status in (
+            PayflowClientStatus.ACTIVE.value,
+            PayflowClientStatus.PAUSED.value,
+        )
         # Data Mapping is system-fixed (Administration → System Mapping) — not a client journey step.
 
         def step(ok: bool, started: bool = True) -> str:
@@ -3807,6 +3843,8 @@ class PayflowClientService:
 
     def _portfolio_item(self, p: PayflowPortfolioModel) -> dict:
         accounts = list(p.accounts or [])
+        # The latest file that had one of this portfolio's accounts in it.
+        last_file = max((a.last_crm_refresh_at for a in accounts if a.last_crm_refresh_at), default=None)
         account_count = len(accounts)
         case_count = account_count  # one collection case per account in Phase 1
         outstanding = float(sum(float(a.outstanding_balance or 0) for a in accounts))
@@ -3842,7 +3880,10 @@ class PayflowClientService:
             "outstanding": outstanding,
             "active_strategy_id": active_strategy.id if active_strategy else None,
             "active_strategy_name": active_strategy.name if active_strategy else None,
-            "last_file_received": "No file received yet",
+            "last_file_received": (
+                f"{last_file.day} {last_file:%b %Y}" if last_file else "No file received yet"
+            ),
+            "last_file_received_at": last_file,
             "created_at": p.created_at,
             "updated_at": p.updated_at,
         }
