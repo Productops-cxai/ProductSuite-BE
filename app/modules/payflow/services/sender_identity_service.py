@@ -19,10 +19,12 @@ from app.infrastructure.database.models import (
     PayflowClientEmailProviderModel,
     PayflowClientModel,
     PayflowClientSenderIdentityModel,
+    UserModel,
     PayflowPaymentTransactionModel,
 )
 from app.infrastructure.email import sendgrid_domain_auth
 from app.modules.payflow.services.email_provider_service import PayflowEmailProviderService
+from app.modules.payflow.services.sender_audit import record_sender
 from app.shared.enums import PayflowClientType
 
 logger = logging.getLogger("app.payflow.sender_identity")
@@ -164,6 +166,7 @@ class PayflowSenderIdentityService:
         is_primary: bool | None = None,
         failover_order: int | None = None,
         user_id: uuid.UUID | None = None,
+        actor: UserModel | None = None,
         ensure_dns: bool = True,
     ) -> dict[str, Any]:
         client = self._client(client_id)
@@ -204,6 +207,7 @@ class PayflowSenderIdentityService:
         if make_primary:
             self._clear_other_primaries(client_id, None)
             row.is_primary = True
+        record_sender(self.db, client_id, "Sender added", actor, next=email_l)
 
         self.db.add(row)
         self.db.flush()
@@ -269,11 +273,22 @@ class PayflowSenderIdentityService:
         *,
         display_name: str | None = None,
         failover_order: int | None = None,
+        actor: UserModel | None = None,
     ) -> dict[str, Any]:
         row = self._get_identity(client_id, identity_id)
-        if display_name is not None:
+        if display_name is not None and (display_name.strip() or None) != row.display_name:
+            record_sender(
+                self.db, client_id, "Sender details edited", actor,
+                previous=f"{row.email} · {row.display_name or '—'}",
+                next=f"{row.email} · {display_name.strip() or '—'}",
+            )
             row.display_name = display_name.strip() or None
-        if failover_order is not None:
+        if failover_order is not None and int(failover_order) != row.failover_order:
+            record_sender(
+                self.db, client_id, "Failover priority changed", actor,
+                previous=f"{row.email} · {row.failover_order}",
+                next=f"{row.email} · {int(failover_order)}",
+            )
             row.failover_order = int(failover_order)
         if row.is_primary:
             self._mirror_primary_to_client(self._client(client_id))
@@ -281,20 +296,40 @@ class PayflowSenderIdentityService:
         self.db.refresh(row)
         return self._serialize(row)
 
-    def toggle(self, client_id: int, identity_id: int, *, is_enabled: bool) -> dict[str, Any]:
+    def toggle(
+        self, client_id: int, identity_id: int, *, is_enabled: bool, actor: UserModel | None = None
+    ) -> dict[str, Any]:
         row = self._get_identity(client_id, identity_id)
+        changed = bool(row.is_enabled) != bool(is_enabled)
         row.is_enabled = bool(is_enabled)
         if not row.is_enabled and row.is_primary:
             raise ValidationAppError("Cannot disable the primary From email; set another primary first")
+        if changed:
+            action = "Sender enabled" if row.is_enabled else "Sender disabled"
+            record_sender(self.db, client_id, action, actor, next=row.email)
         self.db.commit()
         self.db.refresh(row)
         return self._serialize(row)
 
-    def set_primary(self, client_id: int, identity_id: int) -> dict[str, Any]:
+    def _primary_email(self, client_id: int) -> str | None:
+        return (
+            self.db.query(PayflowClientSenderIdentityModel.email)
+            .filter_by(client_id=client_id, is_primary=True)
+            .scalar()
+        )
+
+    def set_primary(
+        self, client_id: int, identity_id: int, *, actor: UserModel | None = None
+    ) -> dict[str, Any]:
         client = self._client(client_id)
         row = self._get_identity(client_id, identity_id)
         if row.verification_status != "verified":
             raise ValidationAppError("Only a verified From email can be primary")
+        if not row.is_primary:
+            record_sender(
+                self.db, client_id, "Primary sender changed", actor,
+                previous=self._primary_email(client_id), next=row.email,
+            )
         self._clear_other_primaries(client_id, row.id)
         row.is_primary = True
         row.is_enabled = True
@@ -303,8 +338,11 @@ class PayflowSenderIdentityService:
         self.db.refresh(row)
         return self._serialize(row)
 
-    def verify(self, client_id: int, identity_id: int) -> dict[str, Any]:
+    def verify(
+        self, client_id: int, identity_id: int, *, actor: UserModel | None = None
+    ) -> dict[str, Any]:
         row = self._get_identity(client_id, identity_id)
+        before = row.verification_status
         api_key = self.providers.decrypt_api_key(client_id)
         if not api_key:
             raise ValidationAppError("Missing SendGrid API key")
@@ -346,15 +384,23 @@ class PayflowSenderIdentityService:
             row.last_error = str(exc)[:500]
             raise ValidationAppError(row.last_error) from exc
 
+        if row.verification_status != before:
+            record_sender(
+                self.db, client_id, "Domain verification updated", actor,
+                previous=before, next=f"{row.domain} · {row.verification_status}",
+            )
         if row.is_primary:
             self._mirror_primary_to_client(self._client(client_id))
         self.db.commit()
         self.db.refresh(row)
         return self._serialize(row)
 
-    def delete(self, client_id: int, identity_id: int) -> dict[str, Any]:
+    def delete(
+        self, client_id: int, identity_id: int, *, actor: UserModel | None = None
+    ) -> dict[str, Any]:
         client = self._client(client_id)
         row = self._get_identity(client_id, identity_id)
+        record_sender(self.db, client_id, "Sender removed", actor, previous=row.email)
         was_primary = row.is_primary
         self.db.delete(row)
         self.db.flush()
@@ -371,6 +417,10 @@ class PayflowSenderIdentityService:
             if nxt:
                 nxt.is_primary = True
                 nxt.is_enabled = True
+                record_sender(
+                    self.db, client_id, "Primary sender changed", actor,
+                    previous=row.email, next=nxt.email,
+                )
                 self._mirror_primary_to_client(client)
             else:
                 # Leave legacy email_from as-is for transition.

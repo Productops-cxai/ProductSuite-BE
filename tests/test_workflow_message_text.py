@@ -97,6 +97,7 @@ def _account(**overrides):
         name="Maple",
         channel_email=True,
         channel_sms=True,
+        status="active",
     )
     base = dict(
         id=1,

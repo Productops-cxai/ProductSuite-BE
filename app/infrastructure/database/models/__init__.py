@@ -104,6 +104,7 @@ class UserModel(Base):
         Integer, ForeignKey("platform_roles.id"), nullable=False
     )
     status: Mapped[str] = mapped_column(String(32), default="invited", nullable=False)
+    last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -2384,6 +2385,55 @@ class PayflowSegmentationConfigVersionModel(Base):
     changed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+class PayflowDailyAccountCountModel(Base):
+    """How many accounts / active cases a portfolio had at the start of a UTC day (Dashboard trends)."""
+
+    __tablename__ = "payflow_daily_account_counts"
+    __table_args__ = (
+        UniqueConstraint("day", "client_id", "portfolio_id", name="uq_payflow_daily_account_count"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    # No foreign keys: the history stays when a client or portfolio is deleted.
+    client_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    portfolio_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 0 = no portfolio
+    accounts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    active_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class PayflowUserAccessHistoryModel(Base):
+    """One change of a user's access. Deleted with the user; an actor keeps the name next to it."""
+
+    __tablename__ = "payflow_user_access_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    event: Mapped[str] = mapped_column(String(500), nullable=False)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    actor_name: Mapped[str | None] = mapped_column(String(255), nullable=True)  # empty: PayFlow
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PayflowSenderAuditModel(Base):
+    """One change of a client's SendGrid connection or sender emails. Never holds a key."""
+
+    __tablename__ = "payflow_sender_audit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    previous: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    next: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    actor_name: Mapped[str | None] = mapped_column(String(255), nullable=True)  # empty: PayFlow
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

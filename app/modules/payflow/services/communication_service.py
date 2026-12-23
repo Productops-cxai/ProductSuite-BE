@@ -32,6 +32,7 @@ from app.infrastructure.sms.twilio_service import (
     truncate_sms_body,
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
+from app.modules.payflow.services.client_pause_service import PAUSED_REASON, is_paused
 from app.modules.payflow.services.workflow_hold_service import WorkflowHoldService, WorkflowOnHold
 from app.shared.enums import (
     PayflowClientType,
@@ -662,6 +663,8 @@ class PayflowCommunicationService:
         *,
         client_id: int | None = None,
         portfolio_id: int | None = None,
+        portfolio_ids: list[int] | None = None,
+        sender_email: str | None = None,
         account_id: int | None = None,
         status: str | None = None,
         channel: str | None = None,
@@ -678,6 +681,7 @@ class PayflowCommunicationService:
         from app.modules.payflow.services.communication_export_service import (
             apply_portfolio_filter,
             assert_portfolio_scope,
+            chosen_portfolios,
             within_retention,
         )
 
@@ -698,9 +702,11 @@ class PayflowCommunicationService:
         if client_id is not None:
             self._assert_view(user, client_id)
             q = q.filter(PayflowCommunicationModel.client_id == client_id)
-        if portfolio_id is not None:
-            assert_portfolio_scope(self.db, portfolio_id=int(portfolio_id), client_id=client_id)
-            q = apply_portfolio_filter(q, int(portfolio_id))
+        chosen = chosen_portfolios(portfolio_id, portfolio_ids)
+        for chosen_id in chosen:
+            assert_portfolio_scope(self.db, portfolio_id=chosen_id, client_id=client_id)
+        if chosen:
+            q = apply_portfolio_filter(q, chosen)
         if account_id is not None:
             q = q.filter(PayflowCommunicationModel.account_id == account_id)
         if status:
@@ -764,8 +770,13 @@ class PayflowCommunicationService:
             rows = [r for r in rows if within_retention(r)]
 
         workflows = sorted({r.workflow_name for r in rows if r.workflow_name})
+        # Options for the Sender filter: every sender in view, not only the chosen one.
+        senders = sorted({r.from_email.strip().lower() for r in rows if (r.from_email or "").strip()})
         if workflow:
             rows = [r for r in rows if r.workflow_name == workflow]
+        if sender_email:
+            wanted = sender_email.strip().lower()
+            rows = [r for r in rows if (r.from_email or "").strip().lower() == wanted]
 
         total = len(rows)
         page = rows[offset : offset + max(1, min(limit, 500))]
@@ -822,6 +833,7 @@ class PayflowCommunicationService:
             "channels": [c.value for c in PayflowCommChannel if c != PayflowCommChannel.WHATSAPP],
             "purposes": [p.value for p in PayflowCommPurpose],
             "workflows": workflows,
+            "senders": senders,
             "drop_off_segments": DROP_OFF_SEGMENTS,
             "total": total,
             "limit": limit,
@@ -885,6 +897,8 @@ class PayflowCommunicationService:
                 "rule_code": rule_code,
             }
 
+        if is_paused(client):
+            return _blocked(PAUSED_REASON)
         if account.provincial_hold:
             return _blocked("Account is on provincial hold")
         status = (account.collection_status or "").strip().lower()
@@ -2461,6 +2475,7 @@ class PayflowCommunicationService:
             "channels": [c.value for c in PayflowCommChannel if c != PayflowCommChannel.WHATSAPP],
             "purposes": [p.value for p in PayflowCommPurpose],
             "workflows": [],
+            "senders": [],
             "drop_off_segments": DROP_OFF_SEGMENTS,
             "total": 0,
             "limit": 100,

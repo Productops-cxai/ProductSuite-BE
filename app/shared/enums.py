@@ -41,6 +41,7 @@ class PayflowRoleScope(str, Enum):
 class PayflowClientStatus(str, Enum):
     DRAFT = "draft"
     ACTIVE = "active"
+    PAUSED = "paused"
 
 
 class PayflowClientAddedThrough(str, Enum):
@@ -290,6 +291,8 @@ class PayflowNotificationType(str, Enum):
     INTEGRATION_CONNECTION_FAILED = "integration_connection_failed"
     SUPERVISOR_ASSIGNMENT = "supervisor_assignment"
     CLIENT_ACTIVATED = "client_activated"
+    # Someone opened an expired activation link and asked for a new one
+    INVITATION_REQUESTED = "invitation_requested"
     REVIEW_DECIDED = "review_decided"
     WORKFLOW_DECIDED = "workflow_decided"
     WORKFLOW_STEP_FAILED = "workflow_step_failed"

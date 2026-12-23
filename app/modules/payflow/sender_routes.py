@@ -13,6 +13,7 @@ from app.modules.payflow.schemas import (
     PayflowEmailProviderStatusResponse,
     PayflowEmailProviderUpsertRequest,
     PayflowSenderDomainListResponse,
+    PayflowSenderHistoryResponse,
     PayflowSenderIdentityCreateRequest,
     PayflowSenderIdentityListResponse,
     PayflowSenderIdentityResponse,
@@ -22,6 +23,7 @@ from app.modules.payflow.schemas import (
 from app.modules.payflow.services.access_context_service import AccessContextService
 from app.modules.payflow.services.account_service import PayflowAccountService
 from app.modules.payflow.services.email_provider_service import PayflowEmailProviderService
+from app.modules.payflow.services.sender_audit import sender_history
 from app.modules.payflow.services.sender_identity_service import PayflowSenderIdentityService
 
 router = APIRouter(prefix="/payflow", tags=["PayFlow · Client Email"])
@@ -58,6 +60,7 @@ def upsert_email_provider(
             webhook_verification_key=payload.webhook_verification_key,
             label=payload.label,
             is_active=payload.is_active,
+            actor=user,
         )
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -82,7 +85,7 @@ def test_email_provider(client_id: int, user: PayflowEditClient, db: DbSession):
 def delete_email_provider(client_id: int, user: PayflowEditClient, db: DbSession):
     _assert_client_permission(db, user, client_id, "edit_client")
     try:
-        return PayflowEmailProviderService(db).delete(client_id)
+        return PayflowEmailProviderService(db).delete(client_id, actor=user)
     except AppError as exc:
         raise _map_error(exc) from exc
 
@@ -99,6 +102,13 @@ def list_sender_identities(client_id: int, user: RequirePayflowProduct, db: DbSe
         return {"items": items}
     except AppError as exc:
         raise _map_error(exc) from exc
+
+
+@router.get("/clients/{client_id}/sender-history", response_model=PayflowSenderHistoryResponse)
+def get_sender_history(client_id: int, user: PayflowEditClient, db: DbSession):
+    """Who changed the SendGrid connection or a sender email, newest first."""
+    _assert_client_permission(db, user, client_id, "edit_client")
+    return {"items": sender_history(db, client_id)}
 
 
 @router.get(
@@ -134,6 +144,7 @@ def create_sender_identity(
             is_primary=payload.is_primary,
             failover_order=payload.failover_order,
             user_id=getattr(user, "id", None),
+            actor=user,
         )
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -157,6 +168,7 @@ def update_sender_identity(
             identity_id,
             display_name=payload.display_name,
             failover_order=payload.failover_order,
+            actor=user,
         )
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -176,7 +188,7 @@ def toggle_sender_identity(
     _assert_client_permission(db, user, client_id, "edit_client")
     try:
         return PayflowSenderIdentityService(db).toggle(
-            client_id, identity_id, is_enabled=payload.is_enabled
+            client_id, identity_id, is_enabled=payload.is_enabled, actor=user
         )
     except AppError as exc:
         raise _map_error(exc) from exc
@@ -194,7 +206,7 @@ def set_primary_sender_identity(
 ):
     _assert_client_permission(db, user, client_id, "edit_client")
     try:
-        return PayflowSenderIdentityService(db).set_primary(client_id, identity_id)
+        return PayflowSenderIdentityService(db).set_primary(client_id, identity_id, actor=user)
     except AppError as exc:
         raise _map_error(exc) from exc
 
@@ -211,7 +223,7 @@ def verify_sender_identity(
 ):
     _assert_client_permission(db, user, client_id, "edit_client")
     try:
-        return PayflowSenderIdentityService(db).verify(client_id, identity_id)
+        return PayflowSenderIdentityService(db).verify(client_id, identity_id, actor=user)
     except AppError as exc:
         raise _map_error(exc) from exc
 
@@ -228,7 +240,7 @@ def delete_sender_identity(
 ):
     _assert_client_permission(db, user, client_id, "edit_client")
     try:
-        PayflowSenderIdentityService(db).delete(client_id, identity_id)
+        PayflowSenderIdentityService(db).delete(client_id, identity_id, actor=user)
         return {"message": "Sender identity deleted"}
     except AppError as exc:
         raise _map_error(exc) from exc

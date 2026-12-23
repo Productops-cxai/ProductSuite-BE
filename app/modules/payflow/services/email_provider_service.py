@@ -14,7 +14,9 @@ from app.core.secrets_crypto import SecretsCryptoError, decrypt_with_key, encryp
 from app.infrastructure.database.models import (
     PayflowClientEmailProviderModel,
     PayflowClientModel,
+    UserModel,
 )
+from app.modules.payflow.services.sender_audit import record_sender
 
 logger = logging.getLogger("app.payflow.email_provider")
 
@@ -82,10 +84,12 @@ class PayflowEmailProviderService:
         webhook_verification_key: str | None = None,
         label: str | None = None,
         is_active: bool | None = None,
+        actor: UserModel | None = None,
     ) -> dict[str, Any]:
         self._get_client(client_id)
         row = self.get_provider_row(client_id)
         creating = row is None
+        was_active = None if creating else bool(row.is_active)
         if creating:
             if not (api_key or "").strip():
                 raise ValidationAppError("api_key is required when connecting SendGrid")
@@ -108,6 +112,16 @@ class PayflowEmailProviderService:
             row.label = (label.strip() or None)
         if is_active is not None:
             row.is_active = bool(is_active)
+
+        # The history says that a key changed, never the key.
+        if creating:
+            record_sender(self.db, client_id, "SendGrid connected", actor, next="Connected")
+        else:
+            if (api_key or "").strip() or webhook_verification_key is not None:
+                record_sender(self.db, client_id, "Credentials rotated", actor)
+            if was_active != bool(row.is_active):
+                action = "SendGrid turned on" if row.is_active else "SendGrid turned off"
+                record_sender(self.db, client_id, action, actor)
 
         row.last_error = None
         self.db.commit()
@@ -160,12 +174,16 @@ class PayflowEmailProviderService:
             "error": err,
         }
 
-    def delete(self, client_id: int) -> dict[str, Any]:
+    def delete(self, client_id: int, *, actor: UserModel | None = None) -> dict[str, Any]:
         self._get_client(client_id)
         row = self.get_provider_row(client_id)
         if row is None:
             return {"configured": False, "deleted": False}
         self.db.delete(row)
+        record_sender(
+            self.db, client_id, "SendGrid disconnected", actor,
+            previous="Connected", next="Not Configured",
+        )
         self.db.commit()
         logger.info("client_email_provider_deleted client_id=%s", client_id)
         return {"configured": False, "deleted": True}

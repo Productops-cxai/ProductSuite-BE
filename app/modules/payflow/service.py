@@ -27,6 +27,12 @@ from app.modules.payflow.membership import (
     ensure_user_product_assignment,
 )
 from app.modules.payflow.services.access_context_service import AccessContextService
+from app.modules.payflow.services.access_history_service import (
+    access_history,
+    last_active,
+    last_active_label,
+    record_access,
+)
 from app.shared.deletion import (
     list_deletion_logs,
     purge_user_identity,
@@ -199,6 +205,7 @@ class PayflowUserService:
         user = membership.user
         role = membership.role
         is_platform = role.scope == PayflowRoleScope.PLATFORM_WIDE.value
+        active_at = last_active(self.db, user)
         clients = (
             ["All Clients"]
             if is_platform
@@ -223,7 +230,8 @@ class PayflowUserService:
             "permission_profile": self._permission_profile(membership),
             "role_permission_names": self._role_permission_names(role),
             "role_permission_codes": self._role_permission_codes(role),
-            "last_active": None,
+            "last_active": last_active_label(active_at),
+            "last_active_at": active_at,
             "created_at": user.created_at,
             "organization_id": user.organization_id,
             "organization_name": user.organization.name if user.organization else None,
@@ -288,7 +296,7 @@ class PayflowUserService:
         )
         if not membership:
             raise NotFoundError("PayFlow user not found")
-        return self._serialize(membership)
+        return {**self._serialize(membership), "access_history": access_history(self.db, user_id)}
 
     def create_user(
         self,
@@ -339,6 +347,12 @@ class PayflowUserService:
         # Role permissions apply when a supervisor is assigned to a client.
         _ = client_ids
         _ = permission_codes
+        granted = (
+            "access granted"
+            if pf_role.scope == PayflowRoleScope.PLATFORM_WIDE.value
+            else "account created"
+        )
+        record_access(self.db, user.id, f"{pf_role.name} {granted}", actor)
 
         self.db.commit()
 
@@ -408,6 +422,9 @@ class PayflowUserService:
                     )
                 new_role = self._payflow_role(role_code)
                 self._assert_can_manage_role(actor, new_role)
+                record_access(
+                    self.db, user.id, f"Role changed from {target_role.name} to {new_role.name}", actor
+                )
                 membership.payflow_role_id = new_role.id
                 # Ops Admin / platform-wide: clear client assignments (no longer apply)
                 if new_role.scope == PayflowRoleScope.PLATFORM_WIDE.value:
@@ -417,7 +434,7 @@ class PayflowUserService:
         self.db.commit()
         return self.get_user(user_id)
 
-    def resend_invitation(self, user_id: UUID) -> dict:
+    def resend_invitation(self, user_id: UUID, *, actor: UserModel | None = None) -> dict:
         membership = (
             self.db.query(PayflowUserMembershipModel)
             .options(joinedload(PayflowUserMembershipModel.user))
@@ -431,6 +448,7 @@ class PayflowUserService:
             raise ValidationAppError(
                 "Resend Invitation is only available for Invitation Pending users"
             )
+        record_access(self.db, user.id, "Invitation resent", actor)
         link = IdentityService(self.db).send_activation_invite(user)
         return {"message": "Invitation resent", "activation_link": link}
 
@@ -451,6 +469,7 @@ class PayflowUserService:
             raise ValidationAppError("Only an Active user can be deactivated")
         # Soft-disable: keep membership, client assignments, and permissions.
         user.status = UserStatus.DISABLED.value
+        record_access(self.db, user.id, "User deactivated", actor)
         self.db.commit()
         return self.get_user(user_id)
 
@@ -470,6 +489,7 @@ class PayflowUserService:
         if user.status != UserStatus.DISABLED.value:
             raise ValidationAppError("Only an Inactive user can be reactivated")
         # Restore access; keep role, client assignments, and permissions intact.
+        record_access(self.db, user.id, "User activated", actor)
         if user.password_hash:
             user.status = UserStatus.ACTIVE.value
             self.db.commit()

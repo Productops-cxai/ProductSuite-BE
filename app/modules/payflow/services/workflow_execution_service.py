@@ -26,6 +26,7 @@ from app.infrastructure.database.models import (
     PayflowWorkflowStepRunModel,
     PayflowWorkflowWorkerLogModel,
 )
+from app.modules.payflow.services.client_pause_service import PAUSED_REASON, is_paused
 from app.modules.payflow.services.communication_service import PayflowCommunicationService
 from app.modules.payflow.services.portfolio_scope import PortfolioScope
 from app.modules.payflow.services.rule_runtime_service import RuleRuntimeService
@@ -61,6 +62,7 @@ from app.modules.payflow.services.workflow_suggestion.segmenter import (
     match_account_to_segment,
 )
 from app.shared.enums import (
+    PayflowClientStatus,
     PayflowCollectionStatus,
     PayflowCommStatus,
     PayflowNotificationType,
@@ -873,12 +875,23 @@ class WorkflowExecutionService:
             )
             .exists()
         )
+        # Resuming the client continues its runs.
+        paused = (
+            self.db.query(PayflowClientModel.id)
+            .join(PayflowAccountModel, PayflowAccountModel.client_id == PayflowClientModel.id)
+            .filter(
+                PayflowAccountModel.id == PayflowWorkflowRunModel.account_id,
+                PayflowClientModel.status == PayflowClientStatus.PAUSED.value,
+            )
+            .exists()
+        )
         runs = (
             self.db.query(PayflowWorkflowRunModel)
             .filter(
                 PayflowWorkflowRunModel.status == PayflowWorkflowRunStatus.WAITING.value,
                 ~busy,
                 ~held,
+                ~paused,
             )
             .order_by(PayflowWorkflowRunModel.updated_at.asc())
             .limit(limit)
@@ -1124,10 +1137,14 @@ class WorkflowExecutionService:
             if value
         }
         hold = WorkflowHoldService(self.db).active_hold(account.id)
-        if hold is not None:
+        paused = is_paused(self.db.get(PayflowClientModel, account.client_id))
+        if hold is not None or paused:
             # A step that already ran must not look like one that still has to.
             if not self._is_duplicate(run, strategy, step_id, job_id, **flags):
-                self._park_for_hold(run, account, strategy, step_id, hold, job_id=job_id, flags=flags)
+                self._park_for_hold(
+                    run, account, strategy, step_id, hold, job_id=job_id, flags=flags,
+                    reason=None if hold is not None else PAUSED_REASON,
+                )
             self.db.commit()
             return
 
@@ -1508,9 +1525,10 @@ class WorkflowExecutionService:
         *,
         job_id: int | None,
         flags: dict[str, bool],
+        reason: str | None = None,
     ) -> None:
         """Stop before this step. Resuming runs it, with the same flags."""
-        reason = f"Workflow is on hold — {hold.reason if hold else 'Other'}"
+        reason = reason or f"Workflow is on hold — {hold.reason if hold else 'Other'}"
         self._close_waits_targeting_step(run.id, step_id)
         if flags.get("after_comm_delay"):
             self._close_deferred_communication(run.id, step_id)
